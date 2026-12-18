@@ -1,4 +1,4 @@
-import type { NimiAppScope, NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
+import type { NimiAppScope, NimiRequireRuntimeResult, NimiShellElement, NimiShellSlotState } from '@nimiplatform/app-shell';
 import type { NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,8 @@ import {
   attachNimiShell,
   getNimiSessionState,
   initNimiLifecycle,
+  isNimiSlotReady,
+  isTutorSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   onNimiSessionCleared,
   resetNimiLifecycleForTests,
@@ -14,18 +16,12 @@ import {
 } from './runtime.ts';
 import { extractAndValidateEquations, serializeGraphContext, streamTutorTurn } from './tutor-client.ts';
 import {
-  clearGuestDraft,
   clearWorksheetCache,
   connectAndListWorksheets,
   deleteWorksheetFromNimiPc,
-  dismissGuestDraftPrompt,
   getCachedWorksheets,
-  importGuestDraftToNimiPc,
-  isGuestDraftPromptDismissed,
   listWorksheetsPassive,
   loadWorksheetFromNimiPc,
-  readGuestDraft,
-  recordGuestDraft,
   saveWorksheetToNimiPc,
 } from './worksheets.ts';
 
@@ -51,15 +47,15 @@ class MemoryStorage {
   }
 }
 
-function makeFakeJsonStorage() {
+function makeFakeJsonStorage(notFoundErrorFactory?: (relativePath: string) => Error) {
   const docs = new Map<string, NimiJsonValue>();
   return {
     docs,
     readJson: vi.fn(async (relativePath: string) => {
       if (!docs.has(relativePath)) {
-        const err = new Error(`Not found: ${relativePath}`) as Error & { status?: number; code?: string };
-        err.status = 404;
-        err.code = 'NOT_FOUND';
+        if (notFoundErrorFactory) throw notFoundErrorFactory(relativePath);
+        const err = new Error(`Not found: ${relativePath}`) as Error & { reasonCode?: string };
+        err.reasonCode = 'APP_STORAGE_ENTRY_NOT_FOUND';
         throw err;
       }
       const value = structuredClone(docs.get(relativePath)!);
@@ -79,9 +75,20 @@ function makeFakeJsonStorage() {
   };
 }
 
-function makeFakeShell(initialScope: NimiAppScope | null = null) {
+function makeFakeShell(initialScope: NimiAppScope | null = null, initialSlot?: NimiShellSlotState | null) {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   let currentScope = initialScope;
+  let currentSlot: NimiShellSlotState | null =
+    initialSlot !== undefined
+      ? initialSlot
+      : {
+          slotId: TUTOR_SLOT_ID,
+          label: 'AI Math & Graphing Tutor',
+          modelName: 'test-math-llm',
+          source: 'cloud',
+          posture: 'cloud-configured',
+          ready: true,
+        };
 
   const shell = {
     get scope() {
@@ -90,6 +97,9 @@ function makeFakeShell(initialScope: NimiAppScope | null = null) {
     set scope(next: NimiAppScope | null) {
       currentScope = next;
     },
+    setSlotState(next: NimiShellSlotState | null) {
+      currentSlot = next;
+    },
     snapshot: {
       identity: {
         status: initialScope ? 'signed-in' : 'signed-out',
@@ -97,9 +107,7 @@ function makeFakeShell(initialScope: NimiAppScope | null = null) {
       },
       pendingRevocation: false,
     },
-    getSlotState: vi.fn((slotId: string) =>
-      slotId === TUTOR_SLOT_ID ? { modelName: 'test-math-llm', source: 'cloud', posture: 'ready' } : null,
-    ),
+    getSlotState: vi.fn((slotId: string) => (slotId === TUTOR_SLOT_ID ? currentSlot : null)),
     addEventListener(type: string, listener: (event: Event) => void) {
       let set = listeners.get(type);
       if (!set) listeners.set(type, (set = new Set()));
@@ -156,17 +164,15 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage());
   resetNimiLifecycleForTests();
   clearWorksheetCache();
-  clearGuestDraft();
 });
 
 afterEach(() => {
   resetNimiLifecycleForTests();
   clearWorksheetCache();
-  clearGuestDraft();
   vi.unstubAllGlobals();
 });
 
-describe('Nimi guest-preview passive startup', () => {
+describe('Nimi passive startup & slot readiness', () => {
   it('never calls requireNimiRuntime during passive startup or passive worksheet listing', async () => {
     const requireSpy = vi.fn<() => Promise<NimiRequireRuntimeResult>>();
     setRequireRuntimeOverride(requireSpy);
@@ -177,6 +183,41 @@ describe('Nimi guest-preview passive startup', () => {
     expect(requireSpy).not.toHaveBeenCalled();
     expect(passive).toEqual({ connected: false, viewKey: null, items: [] });
     expect(getNimiSessionState().connected).toBe(false);
+  });
+
+  it('tracks tutor slot readiness via official isNimiSlotReady helper', () => {
+    const { scope } = makeFakeScope('acct-slot');
+    const shell = makeFakeShell(scope, {
+      slotId: TUTOR_SLOT_ID,
+      label: 'AI Math & Graphing Tutor',
+      modelName: '',
+      source: 'unconfigured',
+      posture: 'unconfigured',
+      ready: false,
+    });
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    expect(isTutorSlotReady()).toBe(false);
+    expect(getNimiSessionState().tutorSlot?.ready).toBe(false);
+
+    const readySlot: NimiShellSlotState = {
+      slotId: TUTOR_SLOT_ID,
+      label: 'AI Math & Graphing Tutor',
+      modelName: 'qwen-math',
+      source: 'local',
+      posture: 'local-configured',
+      ready: true,
+    };
+    shell.setSlotState(readySlot);
+    shell.emit('nimi:slot-change', { slotId: TUTOR_SLOT_ID, slot: readySlot });
+
+    expect(isNimiSlotReady(readySlot)).toBe(true);
+    expect(isTutorSlotReady()).toBe(true);
+    expect(getNimiSessionState().tutorSlot).toMatchObject({
+      modelName: 'qwen-math',
+      posture: 'local-configured',
+      ready: true,
+    });
   });
 });
 
@@ -368,7 +409,7 @@ describe('Nimi AI Math Tutor (tutor slot)', () => {
   });
 });
 
-describe('Nimi PC Saved Worksheets & Guest-Draft Isolation', () => {
+describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
   it('saves, lists, loads, updates, and deletes worksheets through scope.client.storage', async () => {
     const storage = makeFakeJsonStorage();
     const { scope } = makeFakeScope('acct-a', { storage });
@@ -415,7 +456,40 @@ describe('Nimi PC Saved Worksheets & Guest-Draft Isolation', () => {
     expect(getCachedWorksheets()).toHaveLength(0);
   });
 
-  it('never claims saved when disconnected or when writeJson fails', async () => {
+  it('uses isNimiStorageNotFoundError for carrier not-found codes and rethrows unexpected errors', async () => {
+    // 1. Electron hyphenated bridge code ('not-found')
+    const electronStorage = makeFakeJsonStorage(path => {
+      const err = new Error(`missing ${path}`) as Error & { code?: string };
+      err.code = 'not-found';
+      return err;
+    });
+    const { scope: electronScope } = makeFakeScope('acct-el', { storage: electronStorage });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: electronScope }));
+
+    const missingElectron = await loadWorksheetFromNimiPc('nonexistent-id');
+    expect(missingElectron).toEqual({ status: 'not-found' });
+
+    // 2. gRPC status code 5 (NOT_FOUND)
+    const grpcStorage = makeFakeJsonStorage(path => {
+      const err = new Error(`grpc missing ${path}`) as Error & { grpcCode?: number };
+      err.grpcCode = 5;
+      return err;
+    });
+    const { scope: grpcScope } = makeFakeScope('acct-grpc', { storage: grpcStorage });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: grpcScope }));
+
+    const listedEmpty = await connectAndListWorksheets();
+    expect(listedEmpty).toEqual({ status: 'connected', viewKey: 'acct-grpc', items: [] });
+
+    // 3. Non-not-found errors (e.g., plain message containing 'missing' without a storage not-found code) propagate
+    const failingStorage = makeFakeJsonStorage(() => new Error('Network error: missing auth header'));
+    const { scope: failScope } = makeFakeScope('acct-fail', { storage: failingStorage });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: failScope }));
+
+    await expect(loadWorksheetFromNimiPc('some-id')).rejects.toThrow('Network error: missing auth header');
+  });
+
+  it('returns connection-required quietly across storage actions when disconnected and fails closed on write errors', async () => {
     setRequireRuntimeOverride(async () => ({
       ok: false as const,
       reason: 'disconnected' as const,
@@ -423,12 +497,16 @@ describe('Nimi PC Saved Worksheets & Guest-Draft Isolation', () => {
       prompted: true,
     }));
 
-    const blocked = await saveWorksheetToNimiPc({
-      title: 'Offline Graph',
-      rows: ['y = x^2'],
-      mode: '2d',
-    });
-    expect(blocked).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(
+      await saveWorksheetToNimiPc({
+        title: 'Offline Graph',
+        rows: ['y = x^2'],
+        mode: '2d',
+      }),
+    ).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(await connectAndListWorksheets()).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(await loadWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(await deleteWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'disconnected' });
 
     const failingStorage = makeFakeJsonStorage();
     failingStorage.writeJson.mockRejectedValueOnce(new Error('Nimi PC offline'));
@@ -444,46 +522,114 @@ describe('Nimi PC Saved Worksheets & Guest-Draft Isolation', () => {
     ).rejects.toThrow('Nimi PC offline');
   });
 
-  it('keeps guest drafts isolated until explicitly imported, and purges caches on scope change or account switch', async () => {
-    // 1. User edits while disconnected in guest mode
-    recordGuestDraft(['y = sin(x) + cos(2x)'], '2d');
-    expect(readGuestDraft()?.rows).toEqual(['y = sin(x) + cos(2x)']);
+  it('preserves user state & cached worksheets on transient disconnect while aborting in-flight AI streams', async () => {
+    const cancelSpy = vi.fn(async () => undefined);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
 
-    // 2. Connect as Account A: guest draft is NOT silently merged into Account A's storage
+    const storageA = makeFakeJsonStorage();
+    const { scope: scopeA } = makeFakeScope('acct-a', {
+      storage: storageA,
+      streamTurn: async () => ({
+        cancel: cancelSpy,
+        async *[Symbol.asyncIterator](): AsyncGenerator<NimiLocalAppTextTurnEvent> {
+          yield { type: 'delta', text: 'In progress...', traceId: 'tr-trans' } as NimiLocalAppTextTurnEvent;
+          await gate;
+          yield { type: 'completed', finishReason: 'stop', traceId: 'tr-trans' } as NimiLocalAppTextTurnEvent;
+        },
+      }),
+    });
+
+    const shell = makeFakeShell(scopeA);
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+
+    const saved = await saveWorksheetToNimiPc({
+      title: 'Transient Test Graph',
+      rows: ['y = sin(x)'],
+      mode: '2d',
+    });
+    expect(saved.status).toBe('saved');
+    expect(getCachedWorksheets()).toHaveLength(1);
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    const streamPromise = streamTutorTurn({
+      mode: 'nl-to-eq',
+      prompt: 'Plot a wave',
+      onDelta: () => {
+        shell.scope = null;
+        shell.emit('nimi:scope-change', {
+          scope: null,
+          viewKey: 'acct-a',
+          retained: true,
+          reason: 'transient-disconnect',
+        });
+        release();
+      },
+    });
+
+    const streamResult = await streamPromise;
+    unsub();
+
+    // In-flight AI stream was aborted cleanly
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(streamResult).toEqual({ ok: false, cancelled: true, partialText: 'In progress...' });
+    // Session is disconnected, but retained state and cached worksheets were NOT wiped
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('acct-a');
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getCachedWorksheets()).toHaveLength(1);
+    expect((await listWorksheetsPassive()).items).toHaveLength(1);
+  });
+
+  it('purges private Nimi PC worksheet caches on explicit sign-out, revocation, or account switch', async () => {
     const storageA = makeFakeJsonStorage();
     const { scope: scopeA } = makeFakeScope('acct-a', { storage: storageA });
     const shell = makeFakeShell(scopeA);
     attachNimiShell(shell as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
 
-    const listedBeforeImport = await listWorksheetsPassive();
-    expect(listedBeforeImport.connected).toBe(true);
-    expect(listedBeforeImport.items).toHaveLength(0);
-    expect(storageA.writeJson).not.toHaveBeenCalled();
-
-    // 3. Dismissing prompt is tracked per viewKey; explicit import writes to Nimi PC and clears local draft
-    expect(isGuestDraftPromptDismissed('acct-a')).toBe(false);
-    dismissGuestDraftPrompt('acct-a');
-    expect(isGuestDraftPromptDismissed('acct-a')).toBe(true);
-
-    const imported = await importGuestDraftToNimiPc('My Guest Graph');
-    expect(imported?.status).toBe('saved');
-    expect(readGuestDraft()).toBeNull();
+    const saved = await saveWorksheetToNimiPc({
+      title: 'Account A Graph',
+      rows: ['y = sin(x) + cos(2x)'],
+      mode: '2d',
+    });
+    expect(saved.status).toBe('saved');
     expect(getCachedWorksheets()).toHaveLength(1);
 
-    // 4. Switch account from acct-a -> acct-b: Account A's cached worksheets & prompt state are immediately purged
+    // 1. Switch account from acct-a -> acct-b: Account A's cached worksheets are purged immediately
     const storageB = makeFakeJsonStorage();
     const { scope: scopeB } = makeFakeScope('acct-b', { storage: storageB });
     shell.scope = scopeB;
-    shell.emit('nimi:scope-change', { scope: scopeB });
+    shell.emit('nimi:scope-change', {
+      scope: scopeB,
+      viewKey: 'acct-b',
+      retained: false,
+      reason: 'connected',
+    });
 
     expect(getCachedWorksheets()).toEqual([]);
-    expect(isGuestDraftPromptDismissed('acct-a')).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('acct-b');
 
-    // 5. Sign-out / scope null clears authenticated state completely
+    // Save something under Account B, then explicitly sign out
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+    await saveWorksheetToNimiPc({ title: 'Account B Graph', rows: ['y = x^3'], mode: '2d' });
+    expect(getCachedWorksheets()).toHaveLength(1);
+
+    // 2. Explicit sign-out clears private Nimi PC cache completely
     shell.scope = null;
-    shell.emit('nimi:scope-change', { scope: null });
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'signed-out',
+    });
     expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
     expect(getCachedWorksheets()).toEqual([]);
   });
 });

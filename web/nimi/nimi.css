@@ -406,26 +406,6 @@
   gap: 6px;
 }
 
-.nimi-guest-banner {
-  padding: 8px 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--panel-border));
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.nimi-guest-banner[hidden] {
-  display: none;
-}
-
-.nimi-guest-banner-text {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text);
-}
-
 .nimi-ws-list {
   display: flex;
   flex-direction: column;

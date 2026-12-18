@@ -1,6 +1,8 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
+import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import type { NimiJsonObject } from '@nimiplatform/sdk/contracts';
 import {
+  getNimiSessionState,
   getPassiveNimiScope,
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
@@ -11,7 +13,6 @@ export const WORKSHEET_INDEX_FORMAT = 'equation-io.nimi-worksheets-index/v1';
 export const WORKSHEET_DOC_FORMAT = 'equation-io.nimi-worksheet/v1';
 export const WORKSHEET_INDEX_PATH = 'worksheets/index.json';
 export const WORKSHEET_ITEMS_PREFIX = 'worksheets/items/';
-export const GUEST_DRAFT_STORAGE_KEY = 'equation-io:nimi-guest-draft:v1';
 
 const MAX_SAVED_WORKSHEETS = 100;
 const MAX_WORKSHEET_JSON_BYTES = 240 * 1024; // Stay safely under Nimi's 256 KiB per-document JSON limit.
@@ -42,12 +43,6 @@ export interface WorksheetIndex {
   readonly revision: number;
   readonly updatedAt: string;
   readonly items: readonly WorksheetMeta[];
-}
-
-export interface GuestDraftSnapshot {
-  readonly rows: readonly string[];
-  readonly mode: '2d' | '3d';
-  readonly updatedAt: string;
 }
 
 export interface SaveWorksheetInput {
@@ -83,92 +78,17 @@ interface CachedWorksheetState {
 }
 
 let cachedState: CachedWorksheetState | null = null;
-const dismissedGuestPromptViewKeys = new Set<string>();
 
 onNimiSessionCleared(() => {
   cachedState = null;
-  dismissedGuestPromptViewKeys.clear();
 });
 
 export function clearWorksheetCache(): void {
   cachedState = null;
-  dismissedGuestPromptViewKeys.clear();
 }
 
 export function getCachedWorksheets(): readonly WorksheetMeta[] {
   return cachedState?.items ?? [];
-}
-
-export function isGuestDraftPromptDismissed(viewKey: string | null): boolean {
-  return Boolean(viewKey && dismissedGuestPromptViewKeys.has(viewKey));
-}
-
-export function dismissGuestDraftPrompt(viewKey: string | null): void {
-  if (viewKey) dismissedGuestPromptViewKeys.add(viewKey);
-}
-
-/**
- * Local guest-mode draft helpers. Strictly isolated in browser `localStorage`;
- * NEVER merged automatically into an authenticated Nimi PC account.
- */
-export function recordGuestDraft(rows: readonly string[], mode: '2d' | '3d'): void {
-  const cleaned = rows.map(r => r.trim()).filter(Boolean);
-  if (cleaned.length === 0) return;
-  try {
-    const payload: GuestDraftSnapshot = {
-      rows: cleaned,
-      mode,
-      updatedAt: new Date().toISOString(),
-    };
-    localStorage.setItem(GUEST_DRAFT_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore storage quota or private-browsing errors.
-  }
-}
-
-export function readGuestDraft(): GuestDraftSnapshot | null {
-  try {
-    const raw = localStorage.getItem(GUEST_DRAFT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const obj = parsed as { rows?: unknown; mode?: unknown; updatedAt?: unknown };
-    if (!Array.isArray(obj.rows) || !obj.rows.every(r => typeof r === 'string')) return null;
-    const rows = obj.rows.map(r => r.trim()).filter(Boolean);
-    if (rows.length === 0) return null;
-    return {
-      rows,
-      mode: obj.mode === '3d' ? '3d' : '2d',
-      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function clearGuestDraft(): void {
-  try {
-    localStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as { code?: unknown; reasonCode?: unknown; status?: unknown; message?: unknown };
-  const code = typeof record.code === 'string' ? record.code : '';
-  const reasonCode = typeof record.reasonCode === 'string' ? record.reasonCode : '';
-  const message = typeof record.message === 'string' ? record.message : '';
-  const combined = `${code} ${reasonCode} ${message}`.toLowerCase();
-  return (
-    record.status === 404 ||
-    combined.includes('not-found') ||
-    combined.includes('not_found') ||
-    combined.includes('not found') ||
-    combined.includes('enoent') ||
-    combined.includes('missing')
-  );
 }
 
 function parseWorksheetIndex(value: unknown): WorksheetIndex | null {
@@ -230,7 +150,7 @@ async function readIndex(storage: JsonStorageClient): Promise<WorksheetIndex | n
     if (!doc || doc.value === null || doc.value === undefined) return null;
     return parseWorksheetIndex(doc.value);
   } catch (error) {
-    if (isNotFoundError(error)) return null;
+    if (isNimiStorageNotFoundError(error)) return null;
     throw error;
   }
 }
@@ -299,6 +219,10 @@ export async function listWorksheetsPassive(): Promise<{
 }> {
   const scope = getPassiveNimiScope();
   if (!scope) {
+    const retainedViewKey = getNimiSessionState().viewKey;
+    if (retainedViewKey && cachedState && cachedState.viewKey === retainedViewKey) {
+      return { connected: false, viewKey: retainedViewKey, items: cachedState.items };
+    }
     cachedState = null;
     return { connected: false, viewKey: null, items: [] };
   }
@@ -453,7 +377,7 @@ export async function loadWorksheetFromNimiPc(id: string): Promise<LoadWorksheet
     if (!parsed) return { status: 'not-found' };
     return { status: 'loaded', worksheet: parsed };
   } catch (error) {
-    if (isNotFoundError(error)) return { status: 'not-found' };
+    if (isNimiStorageNotFoundError(error)) return { status: 'not-found' };
     throw error;
   }
 }
@@ -483,7 +407,7 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
   try {
     await storage.removeJson(docPath);
   } catch (error) {
-    if (!isNotFoundError(error)) throw error;
+    if (!isNimiStorageNotFoundError(error)) throw error;
   }
 
   const nextItems = (currentIndex?.items ?? []).filter(item => item.id !== id);
@@ -502,22 +426,4 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
   };
 
   return { status: 'deleted' };
-}
-
-/**
- * Explicit user-initiated import of a local guest draft into Nimi PC Worksheets.
- * Never called automatically on connect.
- */
-export async function importGuestDraftToNimiPc(title?: string): Promise<SaveWorksheetResult | null> {
-  const draft = readGuestDraft();
-  if (!draft) return null;
-  const result = await saveWorksheetToNimiPc({
-    title: title?.trim() || 'Imported Guest Worksheet',
-    rows: draft.rows,
-    mode: draft.mode,
-  });
-  if (result.status === 'saved') {
-    clearGuestDraft();
-  }
-  return result;
 }

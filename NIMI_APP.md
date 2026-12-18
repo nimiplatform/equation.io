@@ -17,10 +17,10 @@ All AI routing and credentials are managed by Nimi Center on your Nimi PC. This 
 
 ## Data handling and storage
 
-- **Guest mode (before connecting Nimi):** Equations, URL hash state, theme preference, local guest quick-drafts, and dropped CSV files (`IndexedDB`) remain strictly inside your browser session. Nothing is written to your Nimi PC until you connect and save explicitly.
-- **Nimi PC Saved Worksheets (when connected):** Saving a worksheet writes named graphing notebooks into your Nimi PC Runtime managed JSON storage (`worksheets/index.json` and per-worksheet documents under `worksheets/items/`), with clear connection status and explicit write confirmation.
-- **Guest-draft isolation:** Guest edits or local quick-drafts are never silently merged into an authenticated Nimi PC account. When you connect with an unsaved local guest graph, the Worksheets panel asks once whether you want to save that guest graph to your Nimi PC or dismiss the prompt.
-- **Sign-out, revocation, or account switch:** Any active AI Math Tutor stream is aborted immediately, tutor output from the previous session is cleared, and authenticated Nimi PC worksheet listings are purged from memory.
+- **Before connecting Nimi:** Equations, URL hash state, theme preference, and dropped CSV files (`IndexedDB`) remain strictly inside your browser session. Nothing is written to your Nimi PC until you connect and save explicitly.
+- **Nimi PC Saved Worksheets (when connected):** Saving a worksheet writes named graphing notebooks into your Nimi PC Runtime managed JSON storage (`worksheets/index.json` and per-worksheet documents under `worksheets/items/`), with explicit write confirmation.
+- **Explicit saving only:** Local edits and URL-encoded graphs are never silently merged into an authenticated Nimi PC account, and connecting never triggers automatic import prompts. Open **Worksheets** and click **Save to Nimi PC** whenever you choose to store the current graph.
+- **Transient disconnect vs. sign-out or account switch:** A transient Nimi PC disconnect aborts in-flight AI streams while keeping your active graph equations intact. Signing out, revoking access, or switching accounts aborts active AI streams, clears previous tutor output, and purges cached Nimi PC worksheet listings from memory without erasing your current canvas.
 
 ## Known limitations
 

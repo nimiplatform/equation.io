@@ -1,11 +1,10 @@
 import {
-  formatConnectionRequiredReason,
   getNimiSessionState,
   initNimiLifecycle,
+  isTutorSlotReady,
   onNimiSessionCleared,
   subscribeNimiSession,
   TUTOR_SLOT_ID,
-  type NimiSessionState,
 } from './runtime.ts';
 import {
   extractAndValidateEquations,
@@ -15,16 +14,10 @@ import {
   type ValidatedEquationBlock,
 } from './tutor-client.ts';
 import {
-  clearGuestDraft,
   connectAndListWorksheets,
   deleteWorksheetFromNimiPc,
-  dismissGuestDraftPrompt,
-  importGuestDraftToNimiPc,
-  isGuestDraftPromptDismissed,
   listWorksheetsPassive,
   loadWorksheetFromNimiPc,
-  readGuestDraft,
-  recordGuestDraft,
   saveWorksheetToNimiPc,
   type WorksheetMeta,
 } from './worksheets.ts';
@@ -427,10 +420,6 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
   wsSaveRow.append(wsSaveBtn, wsSaveNewBtn);
   wsSaveForm.append(wsTitleInput, wsSaveRow);
 
-  const wsGuestBanner = document.createElement('div');
-  wsGuestBanner.className = 'nimi-guest-banner';
-  wsGuestBanner.hidden = true;
-
   const wsStatusEl = document.createElement('div');
   wsStatusEl.className = 'nimi-status';
   wsStatusEl.setAttribute('role', 'status');
@@ -440,7 +429,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
   wsListEl.id = 'nimi-worksheets-list';
   wsListEl.className = 'nimi-ws-list';
 
-  wsBody.append(wsSaveForm, wsGuestBanner, wsStatusEl, wsListEl);
+  wsBody.append(wsSaveForm, wsStatusEl, wsListEl);
   wsDrawer.append(wsHead, wsBody);
 
   document.body.append(tutorDrawer, wsDrawer);
@@ -607,7 +596,12 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
     tutorValidatedBlocks = null;
     tutorOutputEl.hidden = false;
     tutorOutputEl.textContent = '';
-    setStatus(tutorStatusEl, 'Streaming from Nimi AI Tutor…', 'info');
+    const session = getNimiSessionState();
+    if (session.connected && isTutorSlotReady()) {
+      setStatus(tutorStatusEl, 'Streaming from Nimi AI Tutor…', 'info');
+    } else {
+      setStatus(tutorStatusEl, '', 'info');
+    }
     setTutorStreaming(true);
 
     try {
@@ -617,6 +611,9 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         graph: bridge.getGraphContext(),
         signal: controller.signal,
         onDelta: delta => {
+          if (tutorStatusEl.hidden) {
+            setStatus(tutorStatusEl, 'Streaming from Nimi AI Tutor…', 'info');
+          }
           tutorRawText += delta;
           renderTutorMarkdown(tutorOutputEl, tutorRawText, null, bridge);
         },
@@ -624,17 +621,9 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
 
       if (!result.ok) {
         if ('blocked' in result && result.blocked) {
-          // `<nimi-shell>` already slid out Nimi Center with contextual guidance.
+          // `<nimi-shell>` slides out Nimi Center with contextual guidance; return silently.
           if (!tutorRawText) tutorOutputEl.hidden = true;
-          setStatus(
-            tutorStatusEl,
-            formatConnectionRequiredReason(
-              result.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-              'AI Math Tutor',
-              TUTOR_SLOT_ID,
-            ),
-            'info',
-          );
+          setStatus(tutorStatusEl, '', 'info');
           return;
         }
         if ('cancelled' in result && result.cancelled) {
@@ -673,94 +662,38 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
     }
   }
 
-  function renderGuestDraftBanner(state: NimiSessionState): void {
-    wsGuestBanner.textContent = '';
-    const draft = readGuestDraft();
-    if (!state.connected || !state.viewKey || !draft || isGuestDraftPromptDismissed(state.viewKey)) {
-      wsGuestBanner.hidden = true;
-      return;
-    }
-
-    wsGuestBanner.hidden = false;
-    const msg = document.createElement('p');
-    msg.className = 'nimi-guest-banner-text';
-    msg.textContent = `Unsaved guest draft (${draft.rows.length} row${draft.rows.length === 1 ? '' : 's'}). Import it into your Nimi PC Worksheets?`;
-
-    const row = document.createElement('div');
-    row.className = 'nimi-actions-row';
-
-    const importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'nimi-btn nimi-btn-primary';
-    importBtn.textContent = 'Save Guest Draft';
-    importBtn.addEventListener('click', () => {
-      void (async () => {
-        try {
-          const suggested = wsTitleInput.value.trim() || 'Guest Graph Draft';
-          const res = await importGuestDraftToNimiPc(suggested);
-          if (res?.status === 'saved') {
-            setStatus(wsStatusEl, `Imported "${res.meta.title}" to Nimi PC.`, 'ok');
-            await refreshWorksheetsPassive();
-          } else if (res?.status === 'connection-required') {
-            setStatus(wsStatusEl, 'Connect your Nimi PC in Nimi Center to import this draft.', 'info');
-          }
-        } catch (error) {
-          setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
-        }
-      })();
-    });
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'nimi-btn nimi-btn-subtle';
-    dismissBtn.textContent = 'Keep Local Only';
-    dismissBtn.addEventListener('click', () => {
-      dismissGuestDraftPrompt(state.viewKey);
-      renderGuestDraftBanner(getNimiSessionState());
-    });
-
-    row.append(importBtn, dismissBtn);
-    wsGuestBanner.append(msg, row);
-  }
-
   function renderWorksheetsList(): void {
     const state = getNimiSessionState();
     wsSaveNewBtn.hidden = !activeWorksheetId;
     wsSaveBtn.textContent = activeWorksheetId ? 'Update Worksheet' : 'Save to Nimi PC';
-    renderGuestDraftBanner(state);
     wsListEl.textContent = '';
 
     if (worksheetsLoading) {
       const loading = document.createElement('div');
       loading.className = 'nimi-ws-empty';
-      loading.textContent = 'Loading worksheets from Nimi PC…';
+      loading.textContent = 'Loading worksheets…';
       wsListEl.append(loading);
-      return;
-    }
-
-    if (!state.connected) {
-      const empty = document.createElement('div');
-      empty.className = 'nimi-ws-empty';
-      const p = document.createElement('p');
-      p.textContent =
-        'Not connected to Nimi PC. Your current graph stays local in this browser until you connect and save.';
-      const connectBtn = document.createElement('button');
-      connectBtn.id = 'nimi-worksheets-connect';
-      connectBtn.type = 'button';
-      connectBtn.className = 'nimi-btn nimi-btn-primary';
-      connectBtn.textContent = 'Connect Nimi PC';
-      connectBtn.addEventListener('click', () => {
-        void connectAndRefreshWorksheets();
-      });
-      empty.append(p, connectBtn);
-      wsListEl.append(empty);
       return;
     }
 
     if (worksheetItems.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'nimi-ws-empty';
-      empty.textContent = 'No worksheets saved on your Nimi PC yet. Name your current graph above and click Save.';
+      if (!state.connected) {
+        const p = document.createElement('p');
+        p.textContent = 'Save the current graph above, or open saved worksheets from your Nimi PC.';
+        const loadBtn = document.createElement('button');
+        loadBtn.id = 'nimi-worksheets-load';
+        loadBtn.type = 'button';
+        loadBtn.className = 'nimi-btn nimi-btn-subtle';
+        loadBtn.textContent = 'Load Saved Worksheets';
+        loadBtn.addEventListener('click', () => {
+          void connectAndRefreshWorksheets();
+        });
+        empty.append(p, loadBtn);
+      } else {
+        empty.textContent = 'No saved worksheets yet. Name the current graph above and click Save to Nimi PC.';
+      }
       wsListEl.append(empty);
       return;
     }
@@ -811,7 +744,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
               setStatus(wsStatusEl, 'Worksheet was not found on Nimi PC.', 'warn');
               await refreshWorksheetsPassive();
             } else {
-              setStatus(wsStatusEl, 'Connect your Nimi PC in Nimi Center to open this worksheet.', 'info');
+              setStatus(wsStatusEl, '', 'info');
             }
           } catch (error) {
             setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
@@ -837,7 +770,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
               setStatus(wsStatusEl, `Deleted "${item.title}" from Nimi PC.`, 'info');
               await refreshWorksheetsPassive();
             } else {
-              setStatus(wsStatusEl, 'Connect your Nimi PC in Nimi Center to delete worksheets.', 'info');
+              setStatus(wsStatusEl, '', 'info');
             }
           } catch (error) {
             setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
@@ -874,14 +807,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
       if (res.status === 'connected') {
         worksheetItems = res.items;
       } else {
-        setStatus(
-          wsStatusEl,
-          formatConnectionRequiredReason(
-            res.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-            'Nimi PC Worksheets',
-          ),
-          'info',
-        );
+        setStatus(wsStatusEl, '', 'info');
       }
     } catch (error) {
       setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
@@ -901,7 +827,11 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
     const firstHeading = rows.find(r => r.trim().startsWith('#'))?.replace(/^#+\s*/, '').trim();
     const title = wsTitleInput.value.trim() || firstHeading || activeWorksheetTitle || 'Untitled Graph';
 
-    setStatus(wsStatusEl, 'Saving to Nimi PC…', 'info');
+    if (getNimiSessionState().connected) {
+      setStatus(wsStatusEl, 'Saving to Nimi PC…', 'info');
+    } else {
+      setStatus(wsStatusEl, '', 'info');
+    }
     wsSaveBtn.disabled = true;
     wsSaveNewBtn.disabled = true;
 
@@ -917,19 +847,11 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         activeWorksheetId = res.meta.id;
         activeWorksheetTitle = res.meta.title;
         wsTitleInput.value = res.meta.title;
-        clearGuestDraft();
         setStatus(wsStatusEl, `Saved "${res.meta.title}" to Nimi PC.`, 'ok');
         bridge.showNotice(`Saved worksheet "${res.meta.title}" to Nimi PC.`);
         await refreshWorksheetsPassive();
       } else {
-        setStatus(
-          wsStatusEl,
-          formatConnectionRequiredReason(
-            res.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-            'Save Worksheet to Nimi PC',
-          ),
-          'info',
-        );
+        setStatus(wsStatusEl, '', 'info');
       }
     } catch (error) {
       setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
@@ -1063,9 +985,6 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
 
   return {
     notifyDocumentEdited: () => {
-      if (!getNimiSessionState().connected) {
-        recordGuestDraft(bridge.getRows(), bridge.getMode());
-      }
       if (activeDrawer === 'tutor' && tutorMode === 'explain') {
         refreshContextPreview();
       }
