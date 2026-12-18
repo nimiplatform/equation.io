@@ -634,9 +634,10 @@ export const traceQueue = new TraceQueue((message: TraceMessage) => {
   try {
     // The chat iframe is cross-origin; its worker must be created locally.
     // Framed /g/ pages load their worker from their own origin.
-    app.traceWorker ??= mcpApp
-      ? new EmbeddedTraceWorker()
-      : new Worker(new URL('./trace-worker.ts', import.meta.url), { type: 'module' });
+    app.traceWorker ??=
+      mcpApp || import.meta.env.VITE_NIMI_MODE === '1'
+        ? new EmbeddedTraceWorker()
+        : new Worker(new URL('./trace-worker.ts', import.meta.url), { type: 'module' });
     app.traceWorker.onmessage = (event: MessageEvent<{ token: number; result: TraceResult }>) => {
       traceQueue.complete(event.data.token, event.data.result);
     };

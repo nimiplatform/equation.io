@@ -3,10 +3,20 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "dev": "nimi-app dev --shell electron",
+    "dev:web": "vite --host 127.0.0.1 --port 4406 --strictPort",
+    "dev:renderer": "vite --host 127.0.0.1 --port 4406 --strictPort",
+    "build": "vite build",
+    "build:web": "vite build --mode web",
+    "build:web-release": "vite build --mode web-release",
     "test": "vitest",
+    "test:app": "vitest run",
+    "check": "nimi-app check",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack",
     "coverage": "vitest run --coverage",
-    "web": "vite",
-    "web:build": "vite build",
+    "web": "vite --mode cloudflare",
+    "web:build": "vite build --mode cloudflare",
     "shots": "node scripts/screenshots.ts",
     "shots:examples": "node scripts/screenshots.ts --examples",
     "icons": "node scripts/icons.ts",
@@ -24,7 +34,8 @@
     "bench": "vitest bench --run",
     "perf": "node scripts/perf.ts",
     "perf:update": "node scripts/perf.ts --update",
-    "traffic": "node scripts/traffic.ts"
+    "traffic": "node scripts/traffic.ts",
+    "dev:shell": "nimi-app dev"
   },
   "private": true,
   "license": "MIT",
@@ -32,7 +43,7 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.25.1",
+  "packageManager": "pnpm@10.34.9",
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.2",
     "@fontsource-variable/archivo": "^5.3.0",
@@ -48,11 +59,15 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.170.0",
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
-    "@modelcontextprotocol/server": "^2.4.0"
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.26.0"
   }
 }

@@ -73,7 +73,7 @@ describe('examples menu', () => {
     expect(manifest, 'shots out of date — run pnpm shots:examples').toEqual(expected);
     const files = readdirSync(dir, { recursive: true, encoding: 'utf8' })
       .filter(f => f.endsWith('.webp'))
-      .map(f => f.replace(/(\.dark)?\.webp$/, ''));
+      .map(f => f.replace(/\\/g, '/').replace(/(\.dark)?\.webp$/, ''));
     expect(files.filter(f => !(f in expected))).toEqual([]);
   });
 

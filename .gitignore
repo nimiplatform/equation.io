@@ -116,3 +116,6 @@ worker-configuration.d.ts
 
 # Local MCP Registry signing keys
 /.mcp-registry/
+
+**/.vite/
+

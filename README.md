@@ -5,6 +5,27 @@ CAS. Type equations; they compile to GPU shaders and render as 2D curves, 3D
 surfaces, vector fields, ODE phase portraits, probability densities, and more.
 Every graph lives entirely in its URL, so the address bar is the share button.
 
+## Nimi Adaptation
+
+This fork (`nimiplatform/equation.io`, `nimi` branch) adapts Equation.io for
+**Nimi Desktop (`managed-web`)** and **Nimi Hosted Web (`web`)** with
+`access_mode: guest-preview` while preserving 100% of upstream's WebGL graphing
+calculator, symbolic CAS engine, sliders, examples gallery, CSV plotting, and
+PNG/video exports:
+
+- **Upstream repository:** https://github.com/aantthony/equation.io (MIT License)
+- **Upstream baseline commit:** `fb90d96a93062f879becd1bac09a19d5b7062f8d`
+- **Nimi features:**
+  - Single `<nimi-shell>` mount with silent passive guest-preview startup and
+    on-demand `requireNimiRuntime()` gating.
+  - Collapsible **AI Math Tutor** drawer (`tutor` `text.generate` slot +
+    `<nimi-model-pill slot-id="tutor">`) supporting natural-language-to-equation
+    generation (compiler-validated with one-click **Insert into Graph** /
+    **Replace Graph**) and streaming explanations of currently plotted graphs.
+  - Explicit **Nimi PC Saved Worksheets** via `scope.client.storage` with
+    strict guest-draft isolation and session cleanup on sign-out, revocation,
+    or account switch.
+
 ## The graph.tk story
 
 This is the successor to **graph.tk**, which started in this repository in

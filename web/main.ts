@@ -117,6 +117,8 @@ import { graphMenu, historyKey, type GraphAction, type GraphItem } from './graph
 import { construction, type Anchor, type Shape } from './construction.ts';
 import { initPanelSwipe } from './panel-swipe.ts';
 import { theme, initTheme, onThemeChange, toggleTheme } from './theme.ts';
+import { initNimiPanels } from './nimi/panels.ts';
+import { isNimiRuntimeBuild } from './nimi/runtime.ts';
 
 // --- equation list UI ---
 //
@@ -590,6 +592,15 @@ function writeUrl() {
     return;
   }
   const payload = encodePayload(equations.map(e => e.text));
+  if (isNimiRuntimeBuild()) {
+    try {
+      const base = location.pathname + location.search;
+      history.replaceState(null, '', payload ? `${base}#${payload}` : base);
+    } catch {
+      // Ignore History API restrictions under custom desktop asset protocols.
+    }
+    return;
+  }
   history.replaceState(null, '', payload ? '/g/' + payload : '/');
 }
 
@@ -601,9 +612,11 @@ const URL_INTERVAL = 1000;
 let urlTimer: ReturnType<typeof setTimeout> | null = null;
 let urlPending = false;
 let urlLastWrite = 0;
+let nimiPanels: ReturnType<typeof initNimiPanels> | null = null;
 
 export function saveUrl() {
   app.graphEdited?.();
+  nimiPanels?.notifyDocumentEdited();
   urlPending = true;
   const wait = URL_INTERVAL - (performance.now() - urlLastWrite);
   if (wait <= 0) {
@@ -1991,7 +2004,7 @@ document.addEventListener('selectionchange', () => {
 /** Rows shown when the URL names no graph. Rotates on each empty visit. */
 let emptyDefault = ['y = sin(x)'];
 
-function replaceDocument(rows: string[], share: boolean) {
+function replaceDocument(rows: readonly string[], share: boolean) {
   pushUndo(null);
   resetViewport();
   equations.length = 0;
@@ -2006,6 +2019,23 @@ function replaceDocument(rows: string[], share: boolean) {
     urlPending = true;
     flushUrl();
   }
+  nimiPanels?.refreshContextPreview();
+  requestRender();
+}
+
+function appendDocumentRows(rows: readonly string[]) {
+  const cleaned = rows.map(r => r.trim()).filter(Boolean);
+  if (!cleaned.length) return;
+  pushUndo(null);
+  while (equations.length > 0 && !equations[equations.length - 1].text.trim()) {
+    equations.pop();
+  }
+  for (const row of cleaned) addEquation(row);
+  recompileAll();
+  renderAll();
+  urlPending = true;
+  flushUrl();
+  nimiPanels?.notifyDocumentEdited();
   requestRender();
 }
 
@@ -3514,7 +3544,7 @@ recompileAll();
 // A fresh visit stays at / — the featured graph only enters the URL once
 // edited, or when the visitor clicks random / an example.
 if (initialPayload) saveUrl();
-else if (!embedded && location.pathname !== '/') history.replaceState(null, '', '/');
+else if (!embedded && !isNimiRuntimeBuild() && location.pathname !== '/') history.replaceState(null, '', '/');
 
 /**
  * The URL is an input, not only an output.
@@ -3582,6 +3612,26 @@ if (!embedded) {
       if (app.capture?.isRecording()) app.capture.stopRecording();
       else app.capture?.startRecording();
     });
+
+  nimiPanels = initNimiPanels({
+    getGraphContext: () => ({
+      mode: panels.some(p => p.mode === '3d') ? '3d' : '2d',
+      rows: equations.map(eq => ({
+        text: eq.text,
+        ...(eq.info ? { info: eq.info } : {}),
+        ...(eq.error ? { error: eq.error } : {}),
+        ...(eq.cls?.object ? { kind: eq.cls.object.kind } : eq.def ? { kind: eq.def.kind } : eq.comment ? { kind: 'comment' } : {}),
+      })),
+    }),
+    getRows: () => equations.map(eq => eq.text),
+    getMode: () => (panels.some(p => p.mode === '3d') ? '3d' : '2d'),
+    insertRows: rows => appendDocumentRows(rows),
+    replaceRows: rows => {
+      replaceDocument(rows, true);
+      nimiPanels?.notifyDocumentEdited();
+    },
+    showNotice,
+  });
 }
 
 if (mcpApp) {

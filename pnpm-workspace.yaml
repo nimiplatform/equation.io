@@ -1,6 +1,10 @@
-allowBuilds:
-  esbuild: true
-  workerd: true
+packages:
+  - "."
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
 overrides:
   # miniflare and @cloudflare/vite-plugin pin ws 8.21/8.22 (GHSA-37g9-w4hg-h9qr); drop once they move past.
   ws: ^8.23.1
+  "@nimiplatform/app-shell": "file:../../../nimi/.local/tarballs/nimiplatform-app-shell-0.26.0.tgz"
+  "@nimiplatform/app-tools": "file:../../../nimi/.local/tarballs/nimiplatform-app-tools-0.17.0.tgz"

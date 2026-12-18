@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { analyzeRows } from './analysis.ts';
 import { FUNCTIONS } from './expr.ts';
 
-const llms = readFileSync(new URL('../web/public/llms.txt', import.meta.url), 'utf8');
+const llms = readFileSync(new URL('../web/public/llms.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 describe('llms.txt', () => {
   it('documents every advanced feature the MCP tool description points here for', () => {

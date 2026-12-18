@@ -62,7 +62,7 @@ describe('a path with no file', () => {
 
 describe('static file headers', () => {
   // The asset server applies these from _headers; the Worker never runs for them.
-  const headers = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  const headers = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const rule = (path: string) => headers.split(`\n${path}\n`)[1]?.split(/\n\S/)[0] ?? '';
 
   it('serves the AI Catalog with CORS, and its predecessor name with its media type', () => {

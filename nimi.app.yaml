@@ -1,0 +1,53 @@
+schema_version: 2
+app_id: io.github.nimiplatform.equation-io
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Equation.io
+    summary: High-speed WebGL graphing calculator with symbolic math, 2D/3D plots, sliders, Nimi AI Math Tutor, and Nimi PC saved worksheets.
+  zh:
+    display_name: Equation.io · 交互式函数绘图计算器
+    summary: 高速 WebGL 图形计算器，支持符号数学、2D/3D 绘图与参数滑块，并集成 Nimi AI 数学导师与 Nimi PC 工作表存档。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: equation-io
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: tutor
+    capability_contract: text.generate
+    label: AI Math & Graphing Tutor
+    description: Translate natural-language math and physics descriptions into plottable Equation.io expressions, explain plotted graphs step-by-step, and suggest interactive parameter explorations.
+    required: true
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist/web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4406
+  web:
+    command: pnpm run dev:web
+    local_port: 4406
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/equation.io
+  support_url: https://github.com/nimiplatform/equation.io/issues

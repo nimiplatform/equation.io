@@ -12,5 +12,5 @@
     "types": ["vite/client"]
   },
   "include": [".", "../lib"],
-  "exclude": ["../lib/**/*.test.ts"]
+  "exclude": ["../lib/**/*.test.ts", "**/*.test.ts"]
 }

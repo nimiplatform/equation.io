@@ -76,12 +76,16 @@
       <summary>data files</summary>
       <div id="data-files-list"></div>
     </details>
+    <div id="nimi-bar" aria-label="Nimi math tools">
+      <button id="nimi-tutor-toggle" type="button" aria-expanded="false" aria-controls="nimi-tutor-drawer" title="Open Nimi AI Math Tutor">✦ AI Tutor</button>
+      <button id="nimi-worksheets-toggle" type="button" aria-expanded="false" aria-controls="nimi-worksheets-drawer" title="Save or reopen worksheets on your Nimi PC">Worksheets</button>
+    </div>
     <div id="panel-footer">
       <button id="examples" type="button" aria-haspopup="dialog">examples</button>
       <div id="panel-links">
         <button type="button" id="try-another" title="Load another featured graph">random</button>
         <button id="open-csv" type="button" title="Plot the columns of a CSV file (you can also drop one anywhere)">+ csv</button>
-        <a href="https://github.com/aantthony/equation.io" title="Source code on GitHub" rel="noopener">github</a>
+        <a href="https://github.com/nimiplatform/equation.io" title="Source code on GitHub" target="_blank" rel="noopener">github</a>
         <a id="about-link" href="/about/">about</a>
       </div>
     </div>
@@ -90,6 +94,11 @@
        panel-swipe.ts) leaves this chip in its corner. Tap to spring the panel
        back, or drag to pull it back in. -->
   <button id="panel-chip" type="button" hidden aria-label="Show the equations">y=</button>
+  <nimi-shell
+    app-id="io.github.nimiplatform.equation-io"
+    access-mode="guest-preview"
+    surface-tone="auto"
+  ></nimi-shell>
   <noscript>
     <h1>Equation.io — free online graphing calculator</h1>
     <p>

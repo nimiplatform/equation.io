@@ -1,0 +1,518 @@
+/* Nimi Math Tutor & Worksheets UI — inherits Equation.io's light/dark CSS tokens. */
+
+#nimi-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--divider);
+  margin-top: 4px;
+  padding: 5px 4px 2px;
+}
+
+#nimi-bar button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--summary);
+  font:
+    500 11.5px/1.3 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background 0.12s,
+    color 0.12s,
+    border-color 0.12s;
+}
+
+#nimi-bar button:hover {
+  background: var(--ex-hover-bg);
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--panel-border));
+}
+
+#nimi-bar button.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.nimi-drawer {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  box-shadow: 0 8px 30px var(--panel-shadow);
+  color: var(--text);
+  font:
+    13px/1.45 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.nimi-drawer[hidden] {
+  display: none;
+}
+
+.nimi-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px 8px 12px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.nimi-drawer-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nimi-drawer-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.nimi-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nimi-icon-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nimi-icon-btn:hover {
+  background: var(--ex-hover-bg);
+  color: var(--text);
+}
+
+.nimi-tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.nimi-tab {
+  flex: 1 1 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font:
+    500 12px/1.2 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+
+.nimi-tab:hover {
+  color: var(--text);
+  background: var(--row-focus);
+}
+
+.nimi-tab.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.nimi-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nimi-context-bar {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--row-focus);
+  color: var(--info);
+  font-size: 11.5px;
+}
+
+.nimi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nimi-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--summary);
+  font:
+    11px/1.3 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+
+.nimi-chip:hover {
+  background: var(--ex-hover-bg);
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--panel-border));
+}
+
+.nimi-textarea,
+.nimi-input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: var(--page-bg);
+  color: var(--text);
+  font:
+    12.5px/1.45 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.nimi-textarea:focus,
+.nimi-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.nimi-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nimi-btn {
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--panel-border);
+  font:
+    500 12px/1.2 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.nimi-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nimi-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.nimi-btn-primary:hover:enabled {
+  filter: brightness(1.08);
+}
+
+.nimi-btn-subtle {
+  background: transparent;
+  color: var(--text);
+}
+
+.nimi-btn-subtle:hover:enabled {
+  background: var(--ex-hover-bg);
+}
+
+.nimi-btn-danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: #fff;
+}
+
+.nimi-status {
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: var(--row-focus);
+  color: var(--summary);
+}
+
+.nimi-status.is-ok {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.nimi-status.is-warn {
+  color: var(--syn-num);
+  background: color-mix(in srgb, var(--syn-num) 12%, transparent);
+}
+
+.nimi-status.is-error {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+
+.nimi-output {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 4px;
+  border-top: 1px solid var(--divider);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.nimi-md-heading {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.nimi-md-para {
+  margin: 0;
+  color: var(--ex-text);
+}
+
+.nimi-md-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ex-text);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nimi-inline-code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--row-focus);
+  font:
+    12px 'Eq Math Glyphs',
+    ui-monospace,
+    'SF Mono',
+    Menlo,
+    monospace;
+  color: var(--syn-name);
+}
+
+.nimi-eq-card {
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--page-bg);
+  overflow: hidden;
+}
+
+.nimi-eq-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--row-focus);
+}
+
+.nimi-eq-badge {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.nimi-eq-badge.is-valid {
+  color: var(--accent);
+}
+
+.nimi-eq-badge.is-warn {
+  color: var(--error);
+}
+
+.nimi-eq-card-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.nimi-eq-code {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  font:
+    12.5px/1.55 'Eq Math Glyphs',
+    ui-monospace,
+    'SF Mono',
+    Menlo,
+    monospace;
+  color: var(--text);
+  white-space: pre;
+}
+
+.nimi-eq-warnings {
+  padding: 5px 8px;
+  border-top: 1px solid var(--divider);
+  color: var(--error);
+  font-size: 11px;
+}
+
+/* Worksheets drawer */
+.nimi-ws-save-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nimi-guest-banner {
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--panel-border));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nimi-guest-banner[hidden] {
+  display: none;
+}
+
+.nimi-guest-banner-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.nimi-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--divider);
+}
+
+.nimi-ws-empty {
+  padding: 12px 6px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.nimi-ws-empty p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.nimi-ws-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--page-bg);
+}
+
+.nimi-ws-item.is-active {
+  border-color: var(--accent);
+}
+
+.nimi-ws-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nimi-ws-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nimi-ws-item-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.nimi-ws-item-preview {
+  display: block;
+  margin-top: 2px;
+  font:
+    11px 'Eq Math Glyphs',
+    ui-monospace,
+    Menlo,
+    monospace;
+  color: var(--ex-code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nimi-ws-item-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nimi-ws-del:hover {
+  color: var(--error);
+}
+
+html[data-embed] #nimi-bar,
+html[data-embed] .nimi-drawer {
+  display: none;
+}

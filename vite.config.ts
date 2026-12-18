@@ -1,7 +1,11 @@
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflare } from '@cloudflare/vite-plugin';
+import { nimiAppVitePlugin } from '@nimiplatform/app-tools/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { CATALOG_FILES } from './worker/catalog.ts';
+
+const repoRoot = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Hosts keep the MCP App page they were served: ChatGPT stores a copy with
@@ -75,48 +79,110 @@ function aiCatalog(): Plugin {
   };
 }
 
-export default defineConfig({
-  root: 'web',
-  html: {
-    additionalAssetSources: {
-      // Hash classic scripts as assets, preserving parser-blocking execution.
-      // Vite still warns that these cannot be bundled as modules; asset emission
-      // is intentional, and ?no-inline keeps the result compatible with CSP.
-      script: {
-        srcAttributes: ['src'],
-        filter: ({ attributes }) => attributes.type !== 'module',
-      },
-    },
-  },
-  server: process.env.PORT ? { port: Number(process.env.PORT), strictPort: true } : undefined,
-  build: {
-    outDir: '../dist-web',
-    emptyOutDir: true,
-    // The CSP's font-src 'self' refuses data: URIs, so small font subsets
-    // must ship as files rather than be inlined into the CSS.
-    assetsInlineLimit: file => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined),
-  },
-  environments: {
-    client: {
-      build: {
-        rollupOptions: {
-          input: {
-            main: fileURLToPath(new URL('web/index.html', import.meta.url)),
-            mcpApp: fileURLToPath(new URL('web/mcp-app/index.html', import.meta.url)),
-            about: fileURLToPath(new URL('web/about/index.html', import.meta.url)),
-            privacy: fileURLToPath(new URL('web/privacy/index.html', import.meta.url)),
-            terms: fileURLToPath(new URL('web/terms/index.html', import.meta.url)),
-            notFound: fileURLToPath(new URL('web/404.html', import.meta.url)),
+/**
+ * Adapts the root HTML for Nimi Desktop (`managed-web`) and Hosted Web (`web`):
+ * - Marks `<html data-nimi-app="1">` so `theme.js` keeps full interactive UI even in embedded shells.
+ * - Strips standalone web-only PWA manifest links.
+ * - Rewrites `/about/` to the external upstream docs page so packaged builds never hit a missing route.
+ * - Rewrites remaining root-relative favicon/icon paths to relative paths for Desktop `managed-web`.
+ */
+function nimiHtmlAdjust(): Plugin {
+  return {
+    name: 'nimi-html-adjust',
+    transformIndexHtml: (html: string) =>
+      html
+        .replace(/<html lang="en">/, '<html lang="en" data-nimi-app="1">')
+        .replace(/<link rel="manifest"[^>]*>\s*/, '')
+        .replace(/<link rel="alternate" type="text\/plain" href="\/llms\.txt"[^>]*>\s*/, '')
+        .replace(/href="\/icon\.svg"/g, 'href="./icon.svg"')
+        .replace(/href="\/apple-touch-icon\.png"/g, 'href="./apple-touch-icon.png"')
+        .replace(
+          /<a id="about-link" href="\/about\/">about<\/a>/,
+          '<a id="about-link" href="https://equation.io/about/" target="_blank" rel="noopener">about</a>',
+        ),
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  // Upstream Cloudflare Worker + multi-page marketing build remains available via `--mode cloudflare`.
+  if (mode === 'cloudflare') {
+    return {
+      root: 'web',
+      html: {
+        additionalAssetSources: {
+          script: {
+            srcAttributes: ['src'],
+            filter: ({ attributes }) => attributes.type !== 'module',
           },
         },
       },
+      server: process.env.PORT ? { port: Number(process.env.PORT), strictPort: true } : undefined,
+      build: {
+        outDir: '../dist-web',
+        emptyOutDir: true,
+        assetsInlineLimit: file => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined),
+      },
+      environments: {
+        client: {
+          build: {
+            rollupOptions: {
+              input: {
+                main: fileURLToPath(new URL('web/index.html', import.meta.url)),
+                mcpApp: fileURLToPath(new URL('web/mcp-app/index.html', import.meta.url)),
+                about: fileURLToPath(new URL('web/about/index.html', import.meta.url)),
+                privacy: fileURLToPath(new URL('web/privacy/index.html', import.meta.url)),
+                terms: fileURLToPath(new URL('web/terms/index.html', import.meta.url)),
+                notFound: fileURLToPath(new URL('web/404.html', import.meta.url)),
+              },
+            },
+          },
+        },
+      },
+      plugins: [
+        mcpAppLoader(),
+        aiCatalog(),
+        cloudflare({
+          configPath: '../wrangler.jsonc',
+        }),
+      ],
+    };
+  }
+
+  const isWebCarrier = mode === 'web' || mode === 'web-release' || process.env.NIMI_APP_CARRIER === 'web';
+  const outDir = resolve(repoRoot, isWebCarrier ? 'dist/web' : 'dist/renderer');
+
+  return {
+    root: 'web',
+    base: './',
+    html: {
+      additionalAssetSources: {
+        // Hash classic theme.js as an asset, preserving pre-paint execution.
+        script: {
+          srcAttributes: ['src'],
+          filter: ({ attributes }) => attributes.type !== 'module',
+        },
+      },
     },
-  },
-  plugins: [
-    mcpAppLoader(),
-    aiCatalog(),
-    cloudflare({
-      configPath: '../wrangler.jsonc',
-    }),
-  ],
+    define: {
+      'import.meta.env.VITE_NIMI_MODE': JSON.stringify('1'),
+    },
+    server: process.env.PORT ? { port: Number(process.env.PORT), strictPort: true } : undefined,
+    build: {
+      outDir,
+      emptyOutDir: true,
+      assetsInlineLimit: file => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined),
+      rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('web/index.html', import.meta.url)),
+        },
+      },
+    },
+    plugins: [
+      nimiAppVitePlugin({
+        root: repoRoot,
+        ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: 'web' } } : {}),
+      }),
+      nimiHtmlAdjust(),
+    ],
+  };
 });
