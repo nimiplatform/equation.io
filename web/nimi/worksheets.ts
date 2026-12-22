@@ -79,8 +79,10 @@ interface CachedWorksheetState {
 }
 
 let cachedState: CachedWorksheetState | null = null;
+let sessionEpoch = 0;
 
 onNimiSessionCleared(() => {
+  sessionEpoch += 1;
   cachedState = null;
 });
 
@@ -228,7 +230,11 @@ export async function listWorksheetsPassive(): Promise<{
     return { connected: false, viewKey: null, items: [] };
   }
 
+  const opEpoch = sessionEpoch;
   const index = await readIndex(scope.client.storage);
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { connected: false, viewKey: null, items: [] };
+  }
   const items = [...(index?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const viewKey = resolveScopeViewKey(scope);
   cachedState = {
@@ -257,7 +263,11 @@ export async function connectAndListWorksheets(): Promise<ListWorksheetsResult> 
     return { status: 'connection-required', reason: 'disconnected' };
   }
 
+  const opEpoch = sessionEpoch;
   const index = await readIndex(scope.client.storage);
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const items = [...(index?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const viewKey = resolveScopeViewKey(scope);
   cachedState = {
@@ -291,8 +301,12 @@ export async function saveWorksheetToNimiPc(input: SaveWorksheetInput): Promise<
     return { status: 'connection-required', reason: 'disconnected' };
   }
 
+  const opEpoch = sessionEpoch;
   const storage = scope.client.storage;
   const currentIndex = await readIndex(storage);
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const existing = input.id ? currentIndex?.items.find(item => item.id === input.id) : undefined;
   const now = new Date().toISOString();
   const id = existing?.id ?? input.id ?? makeWorksheetId(title);
@@ -315,7 +329,7 @@ export async function saveWorksheetToNimiPc(input: SaveWorksheetInput): Promise<
   }
 
   const writtenDoc = await storage.writeJson(docPath, docPayload);
-  if (scope.signal.aborted || !writtenDoc || writtenDoc.sizeBytes <= 0) {
+  if (sessionEpoch !== opEpoch || scope.signal.aborted || !writtenDoc || writtenDoc.sizeBytes <= 0) {
     throw new Error('Nimi PC storage did not confirm writing the worksheet.');
   }
 
@@ -339,7 +353,7 @@ export async function saveWorksheetToNimiPc(input: SaveWorksheetInput): Promise<
   };
 
   const writtenIndex = await storage.writeJson(WORKSHEET_INDEX_PATH, serializeWorksheetIndex(nextIndex));
-  if (scope.signal.aborted || !writtenIndex || writtenIndex.sizeBytes <= 0) {
+  if (sessionEpoch !== opEpoch || scope.signal.aborted || !writtenIndex || writtenIndex.sizeBytes <= 0) {
     throw new Error('Nimi PC storage did not confirm updating the worksheets index.');
   }
 
@@ -369,13 +383,20 @@ export async function loadWorksheetFromNimiPc(id: string): Promise<LoadWorksheet
     return { status: 'connection-required', reason: 'disconnected' };
   }
 
+  const opEpoch = sessionEpoch;
   const storage = scope.client.storage;
   const index = await readIndex(storage);
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const meta = index?.items.find(item => item.id === id);
   const docPath = meta?.docPath ?? `${WORKSHEET_ITEMS_PREFIX}${id}.json`;
 
   try {
     const doc = await storage.readJson(docPath);
+    if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+      return { status: 'connection-required', reason: 'disconnected' };
+    }
     const parsed = doc ? parseWorksheetDocument(doc.value) : null;
     if (!parsed) return { status: 'not-found' };
     return { status: 'loaded', worksheet: parsed };
@@ -402,8 +423,12 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
     return { status: 'connection-required', reason: 'disconnected' };
   }
 
+  const opEpoch = sessionEpoch;
   const storage = scope.client.storage;
   const currentIndex = await readIndex(storage);
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const target = currentIndex?.items.find(item => item.id === id);
   const docPath = target?.docPath ?? `${WORKSHEET_ITEMS_PREFIX}${id}.json`;
 
@@ -411,6 +436,9 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
     await storage.removeJson(docPath);
   } catch (error) {
     if (!isNimiStorageNotFoundError(error)) throw error;
+  }
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
   }
 
   const nextItems = (currentIndex?.items ?? []).filter(item => item.id !== id);
@@ -421,6 +449,9 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
     items: nextItems,
   };
   await storage.writeJson(WORKSHEET_INDEX_PATH, serializeWorksheetIndex(nextIndex));
+  if (sessionEpoch !== opEpoch || scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
 
   cachedState = {
     viewKey: resolveScopeViewKey(scope),

@@ -342,6 +342,8 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
   let activeWorksheetTitle = '';
   let worksheetItems: readonly WorksheetMeta[] = [];
   let worksheetsLoading = false;
+  let sessionEpoch = 0;
+  let worksheetFetchSeq = 0;
 
   // --- Build collapsible AI Math Tutor drawer ---
   const tutorDrawer = document.createElement('section');
@@ -677,6 +679,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
       return;
     }
 
+    const runEpoch = sessionEpoch;
     const controller = new AbortController();
     tutorAbort = controller;
     tutorRawText = '';
@@ -698,6 +701,9 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         graph: bridge.getGraphContext(),
         signal: controller.signal,
         onDelta: delta => {
+          if (sessionEpoch !== runEpoch || tutorAbort !== controller || controller.signal.aborted) {
+            return;
+          }
           if (tutorStatusEl.hidden) {
             setStatus(tutorStatusEl, 'Streaming from Nimi AI Tutor…', 'info');
           }
@@ -705,6 +711,10 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
           renderTutorMarkdown(tutorOutputEl, tutorRawText, null, bridge);
         },
       });
+
+      if (sessionEpoch !== runEpoch || tutorAbort !== controller) {
+        return;
+      }
 
       if (!result.ok) {
         if ('blocked' in result && result.blocked) {
@@ -737,6 +747,9 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         );
       }
     } catch (error) {
+      if (sessionEpoch !== runEpoch || tutorAbort !== controller) {
+        return;
+      }
       const msg = error instanceof Error ? error.message : String(error);
       if (tutorRawText) {
         tutorValidatedBlocks = extractAndValidateEquations(tutorRawText);
@@ -744,8 +757,10 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
       }
       setStatus(tutorStatusEl, msg, 'error');
     } finally {
-      if (tutorAbort === controller) tutorAbort = null;
-      setTutorStreaming(false);
+      if (tutorAbort === controller) {
+        tutorAbort = null;
+        setTutorStreaming(false);
+      }
     }
   }
 
@@ -818,8 +833,10 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
       openBtn.textContent = 'Open';
       openBtn.addEventListener('click', () => {
         void (async () => {
+          const opEpoch = sessionEpoch;
           try {
             const res = await loadWorksheetFromNimiPc(item.id);
+            if (sessionEpoch !== opEpoch) return;
             if (res.status === 'loaded') {
               activeWorksheetId = res.worksheet.id;
               activeWorksheetTitle = res.worksheet.title;
@@ -834,6 +851,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
               setStatus(wsStatusEl, '', 'info');
             }
           } catch (error) {
+            if (sessionEpoch !== opEpoch) return;
             setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
           }
         })();
@@ -847,8 +865,10 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
       delBtn.textContent = '✕';
       delBtn.addEventListener('click', () => {
         void (async () => {
+          const opEpoch = sessionEpoch;
           try {
             const res = await deleteWorksheetFromNimiPc(item.id);
+            if (sessionEpoch !== opEpoch) return;
             if (res.status === 'deleted') {
               if (activeWorksheetId === item.id) {
                 activeWorksheetId = null;
@@ -860,6 +880,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
               setStatus(wsStatusEl, '', 'info');
             }
           } catch (error) {
+            if (sessionEpoch !== opEpoch) return;
             setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
           }
         })();
@@ -872,35 +893,47 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
   }
 
   async function refreshWorksheetsPassive(): Promise<void> {
+    const opEpoch = sessionEpoch;
+    const fetchSeq = ++worksheetFetchSeq;
     worksheetsLoading = true;
     renderWorksheetsList();
     try {
       const res = await listWorksheetsPassive();
+      if (sessionEpoch !== opEpoch || worksheetFetchSeq !== fetchSeq) return;
       worksheetItems = res.items;
     } catch (error) {
+      if (sessionEpoch !== opEpoch || worksheetFetchSeq !== fetchSeq) return;
       setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
     } finally {
-      worksheetsLoading = false;
-      renderWorksheetsList();
+      if (sessionEpoch === opEpoch && worksheetFetchSeq === fetchSeq) {
+        worksheetsLoading = false;
+        renderWorksheetsList();
+      }
     }
   }
 
   async function connectAndRefreshWorksheets(): Promise<void> {
+    const opEpoch = sessionEpoch;
+    const fetchSeq = ++worksheetFetchSeq;
     worksheetsLoading = true;
     setStatus(wsStatusEl, '', 'info');
     renderWorksheetsList();
     try {
       const res = await connectAndListWorksheets();
+      if (sessionEpoch !== opEpoch || worksheetFetchSeq !== fetchSeq) return;
       if (res.status === 'connected') {
         worksheetItems = res.items;
       } else {
         setStatus(wsStatusEl, '', 'info');
       }
     } catch (error) {
+      if (sessionEpoch !== opEpoch || worksheetFetchSeq !== fetchSeq) return;
       setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
     } finally {
-      worksheetsLoading = false;
-      renderWorksheetsList();
+      if (sessionEpoch === opEpoch && worksheetFetchSeq === fetchSeq) {
+        worksheetsLoading = false;
+        renderWorksheetsList();
+      }
     }
   }
 
@@ -921,6 +954,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
     }
     wsSaveBtn.disabled = true;
     wsSaveNewBtn.disabled = true;
+    const opEpoch = sessionEpoch;
 
     try {
       const res = await saveWorksheetToNimiPc({
@@ -929,6 +963,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         rows,
         mode: bridge.getMode(),
       });
+      if (sessionEpoch !== opEpoch) return;
 
       if (res.status === 'saved') {
         activeWorksheetId = res.meta.id;
@@ -941,6 +976,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
         setStatus(wsStatusEl, '', 'info');
       }
     } catch (error) {
+      if (sessionEpoch !== opEpoch) return;
       setStatus(wsStatusEl, error instanceof Error ? error.message : String(error), 'error');
     } finally {
       wsSaveBtn.disabled = false;
@@ -1052,6 +1088,9 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
 
   // Strict account/session cleanup on sign-out, revocation, or account switch.
   onNimiSessionCleared(reason => {
+    sessionEpoch += 1;
+    worksheetFetchSeq += 1;
+    worksheetsLoading = false;
     tutorAbort?.abort(reason);
     tutorAbort = null;
     tutorRawText = '';

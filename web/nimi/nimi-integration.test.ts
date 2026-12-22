@@ -1124,7 +1124,7 @@ class FakeDomElement {
   readonly tagName: string;
   id = '';
   className = '';
-  textContent = '';
+  private _textContent = '';
   type = '';
   value = '';
   placeholder = '';
@@ -1142,6 +1142,15 @@ class FakeDomElement {
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+  }
+
+  get textContent(): string {
+    return this._textContent;
+  }
+
+  set textContent(value: string) {
+    this._textContent = value;
+    this.children.length = 0;
   }
 
   append(...nodes: FakeDomElement[]): void {
@@ -1289,5 +1298,177 @@ describe('AI formula confirmation before modifying the formula editor', () => {
     expect(confirmBox.hidden).toBe(true);
     expect(replaceRows).toHaveBeenCalledTimes(1);
     expect(replaceRows).toHaveBeenCalledWith(['a = 2', 'y = sin(a x)']);
+  });
+});
+
+describe('Stale-account write-back isolation & 0.28.0 revocation deduplication', () => {
+  it('blocks stale-account tutor responses from writing back after account switch and preserves Account B stream state', async () => {
+    const { body, wsCloseBtn } = stubPanelDom();
+    const bridge: EquationEditorBridge = {
+      getGraphContext: () => ({ mode: '2d', rows: [{ text: 'y = x^2' }] }),
+      getRows: () => ['y = x^2'],
+      getMode: () => '2d',
+      insertRows: vi.fn(),
+      replaceRows: vi.fn(),
+      showNotice: vi.fn(),
+    };
+
+    try {
+      initNimiPanels(bridge);
+      const promptInput = body.find(el => el.id === 'nimi-tutor-prompt')!;
+      const submitBtn = body.find(el => el.id === 'nimi-tutor-submit')!;
+      const outputEl = body.find(el => el.id === 'nimi-tutor-output')!;
+      const tutorDrawer = body.find(el => el.id === 'nimi-tutor-drawer')!;
+      const statusEl = tutorDrawer.find(el => el.className.startsWith('nimi-status'))!;
+
+      // Account A's stream resolves late with a delta/completion even after abort
+      let releaseAccountA!: () => void;
+      const accountAGate = new Promise<void>(resolve => {
+        releaseAccountA = resolve;
+      });
+      const { scope: scopeA } = makeFakeScope('connection-a-1', {
+        streamTurn: async () => ({
+          cancel: vi.fn(async () => undefined),
+          async *[Symbol.asyncIterator](): AsyncGenerator<NimiLocalAppTextTurnEvent> {
+            yield { type: 'delta', text: 'Account A secret text', traceId: 'tr-a' } as NimiLocalAppTextTurnEvent;
+            await accountAGate;
+            yield { type: 'completed', finishReason: 'stop', traceId: 'tr-a' } as NimiLocalAppTextTurnEvent;
+          },
+        }),
+      });
+
+      const shell = makeFakeShell(scopeA, {
+        carrier: 'hosted-web',
+        identityViewKey: 'identity-a',
+        hostedViewKey: 'web-a-1',
+      });
+      attachNimiShell(shell as unknown as NimiShellElement);
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+
+      promptInput.value = 'Plot Account A function';
+      submitBtn.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // Account switches to Account B while Account A's tutor call is still in flight
+      let releaseAccountB!: () => void;
+      const accountBGate = new Promise<void>(resolve => {
+        releaseAccountB = resolve;
+      });
+      const { scope: scopeB } = makeFakeScope('connection-b-1', {
+        streamTurn: async () => ({
+          cancel: vi.fn(async () => undefined),
+          async *[Symbol.asyncIterator](): AsyncGenerator<NimiLocalAppTextTurnEvent> {
+            yield { type: 'delta', text: 'Account B clean response', traceId: 'tr-b' } as NimiLocalAppTextTurnEvent;
+            await accountBGate;
+            yield { type: 'completed', finishReason: 'stop', traceId: 'tr-b' } as NimiLocalAppTextTurnEvent;
+          },
+        }),
+      });
+      const snapB = makeSignedInSnapshot({
+        identityViewKey: 'identity-b',
+        user: { displayName: 'Grace', handle: 'grace', accountId: 'acc-b' },
+        scope: scopeB,
+        hostedViewKey: 'web-b-1',
+      });
+      shell.scope = scopeB;
+      shell.snapshot = snapB;
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+      shell.emit('nimi:scope-change', {
+        scope: scopeB,
+        viewKey: 'web-b-1',
+        retained: false,
+        reason: 'connected',
+      });
+      shell.emit('nimi:state-change', { snapshot: snapB });
+
+      // Account B starts its own tutor stream BEFORE Account A's promise settles
+      promptInput.value = 'Plot Account B function';
+      submitBtn.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // Now Account A's delayed promise settles — MUST NOT overwrite output, status, or Account B's streaming state!
+      releaseAccountA();
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const collectText = (el: FakeDomElement): string =>
+        el.textContent + el.children.map(collectText).join('');
+      expect(collectText(outputEl)).not.toContain('Account A secret text');
+      expect(collectText(outputEl)).toContain('Account B clean response');
+      expect(submitBtn.hidden).toBe(true); // Account B is still streaming!
+      expect(statusEl.textContent).not.toBe('Generation stopped.');
+
+      releaseAccountB();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(submitBtn.hidden).toBe(false);
+    } finally {
+      wsCloseBtn.click();
+    }
+  });
+
+  it('prevents stale in-flight worksheet reads from repopulating cache after sign-out or revocation burst', async () => {
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    const storageA = makeFakeJsonStorage();
+    storageA.docs.set('worksheets/index.json', {
+      format: 'equation-io.nimi-worksheets-index/v1',
+      revision: 1,
+      updatedAt: '2026-12-22T00:00:00.000Z',
+      items: [
+        {
+          id: 'ws-a',
+          title: 'Account A Secret Sheet',
+          mode: '2d',
+          rowCount: 1,
+          preview: 'y = sin(x)',
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z',
+          docPath: 'worksheets/items/ws-a.json',
+        },
+      ],
+    });
+    const origReadJson = storageA.readJson;
+    storageA.readJson = vi.fn(async (relativePath: string) => {
+      await readGate;
+      return origReadJson(relativePath);
+    });
+
+    const { scope: scopeA } = makeFakeScope('connection-1', { storage: storageA });
+    const shell = makeFakeShell(scopeA, {
+      carrier: 'hosted-web',
+      identityViewKey: 'identity-1',
+      hostedViewKey: 'web-1-1',
+    });
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    const pendingList = listWorksheetsPassive();
+
+    // Full App Shell 0.28.0 revocation burst: nimi:revoked -> nimi:scope-change -> nimi:state-change
+    const revokedSnap = makeSignedOutSnapshot({ revoked: true });
+    shell.scope = null;
+    shell.snapshot = revokedSnap;
+    shell.emit('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'revoked',
+    });
+    shell.emit('nimi:state-change', { snapshot: revokedSnap });
+
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+    expect(getPassiveNimiScope()).toBeNull();
+
+    // Release Account A's stale readJson -> must NOT repopulate cachedState!
+    releaseRead();
+    const listRes = await pendingList;
+    expect(listRes).toEqual({ connected: false, viewKey: null, items: [] });
+    expect(getCachedWorksheets()).toEqual([]);
+
+    unsub();
   });
 });
