@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflare } from '@cloudflare/vite-plugin';
@@ -6,6 +7,15 @@ import { defineConfig, type Plugin } from 'vite';
 import { CATALOG_FILES } from './worker/catalog.ts';
 
 const repoRoot = dirname(fileURLToPath(import.meta.url));
+
+function readPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
 
 /**
  * Hosts keep the MCP App page they were served: ChatGPT stores a copy with
@@ -86,20 +96,25 @@ function aiCatalog(): Plugin {
  * - Rewrites `/about/` to the external upstream docs page so packaged builds never hit a missing route.
  * - Rewrites remaining root-relative favicon/icon paths to relative paths for Desktop `managed-web`.
  */
-function nimiHtmlAdjust(): Plugin {
+function nimiHtmlAdjust(isWebCarrier: boolean): Plugin {
   return {
     name: 'nimi-html-adjust',
-    transformIndexHtml: (html: string) =>
-      html
+    transformIndexHtml: (html: string) => {
+      let next = html
         .replace(/<html lang="en">/, '<html lang="en" data-nimi-app="1">')
         .replace(/<link rel="manifest"[^>]*>\s*/, '')
-        .replace(/<link rel="alternate" type="text\/plain" href="\/llms\.txt"[^>]*>\s*/, '')
-        .replace(/href="\/icon\.svg"/g, 'href="./icon.svg"')
-        .replace(/href="\/apple-touch-icon\.png"/g, 'href="./apple-touch-icon.png"')
+        .replace(/<link rel="alternate" type="text\/plain" href="\.?\/llms\.txt"[^>]*>\s*/, '')
         .replace(
           /<a id="about-link" href="\/about\/">about<\/a>/,
           '<a id="about-link" href="https://equation.io/about/" target="_blank" rel="noopener">about</a>',
-        ),
+        );
+      if (!isWebCarrier) {
+        next = next
+          .replace(/href="\/icon\.svg"/g, 'href="./icon.svg"')
+          .replace(/href="\/apple-touch-icon\.png"/g, 'href="./apple-touch-icon.png"');
+      }
+      return next;
+    },
   };
 }
 
@@ -148,12 +163,15 @@ export default defineConfig(({ mode }) => {
     };
   }
 
-  const isWebCarrier = mode === 'web' || mode === 'web-release' || process.env.NIMI_APP_CARRIER === 'web';
+  const isWebRelease = mode === 'web-release';
+  const isWebCarrier = mode === 'web' || isWebRelease || process.env.NIMI_APP_CARRIER === 'web';
   const outDir = resolve(repoRoot, isWebCarrier ? 'dist/web' : 'dist/renderer');
+  const releaseVersion = process.env.NIMI_WEB_VERSION?.trim() || readPackageVersion();
+  const assetPrefix = isWebRelease ? `_releases/${releaseVersion}/assets` : 'assets';
 
   return {
     root: 'web',
-    base: './',
+    base: isWebCarrier ? '/' : './',
     html: {
       additionalAssetSources: {
         // Hash classic theme.js as an asset, preserving pre-paint execution.
@@ -167,22 +185,48 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_NIMI_MODE': JSON.stringify('1'),
     },
     server: process.env.PORT ? { port: Number(process.env.PORT), strictPort: true } : undefined,
+    ...(isWebRelease
+      ? {
+          worker: {
+            format: 'es' as const,
+            rollupOptions: {
+              output: {
+                entryFileNames: `${assetPrefix}/[name]-[hash].js`,
+                chunkFileNames: `${assetPrefix}/[name]-[hash].js`,
+                assetFileNames: `${assetPrefix}/[name]-[hash][extname]`,
+              },
+            },
+          },
+        }
+      : {}),
     build: {
       outDir,
       emptyOutDir: true,
+      assetsDir: assetPrefix,
+      sourcemap: false,
       assetsInlineLimit: file => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined),
       rollupOptions: {
         input: {
           main: fileURLToPath(new URL('web/index.html', import.meta.url)),
         },
+        ...(isWebRelease
+          ? {
+              output: {
+                entryFileNames: `${assetPrefix}/[name]-[hash].js`,
+                chunkFileNames: `${assetPrefix}/[name]-[hash].js`,
+                assetFileNames: `${assetPrefix}/[name]-[hash][extname]`,
+              },
+            }
+          : {}),
       },
     },
     plugins: [
       nimiAppVitePlugin({
         root: repoRoot,
+        ...(isWebRelease ? { release: true } : {}),
         ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: 'web' } } : {}),
       }),
-      nimiHtmlAdjust(),
+      nimiHtmlAdjust(isWebCarrier),
     ],
   };
 });

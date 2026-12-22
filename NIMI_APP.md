@@ -6,8 +6,8 @@ Equation.io adapted for Nimi Desktop and Hosted Web. Plot 2D curves, implicit eq
 
 1. Open the app to land immediately on a live interactive WebGL graph—no sign-in is required for typing equations, dragging parameter sliders, browsing the built-in examples gallery, dropping CSV data files, taking PNG screenshots, or recording animations.
 2. Edit expressions directly in the floating equations panel (one row per equation, parameter, comment, or `view(...)` rule), drag points on the canvas, or press **Ctrl+K** (**Cmd+K** on macOS) to browse visual examples.
-3. Click **AI Tutor** in the equations panel to describe a curve, physics model, or calculus concept in plain language, generate validated Equation.io rows with one-click **Insert into Graph** or **Replace Graph**, or explain the equations currently plotted on screen.
-4. Click **Worksheets** in the equations panel to save the current graphing notebook to your Nimi PC and reopen or delete named worksheets across sessions.
+3. Click **ai** in the equations panel footer to describe a curve, physics model, or calculus concept in plain language, review validated Equation.io rows with explicit confirmation before **Insert into Graph** or **Replace Graph**, or explain the equations currently plotted on screen.
+4. Click **save** in the equations panel footer to save the current graphing notebook to your Nimi PC and reopen or delete named worksheets across sessions.
 
 ## Models and configuration
 

@@ -1,16 +1,25 @@
-import type { NimiAppScope, NimiRequireRuntimeResult, NimiShellElement, NimiShellSlotState } from '@nimiplatform/app-shell';
+import type {
+  NimiAppScope,
+  NimiAppSessionSnapshot,
+  NimiRequireRuntimeResult,
+  NimiShellElement,
+  NimiShellSlotState,
+} from '@nimiplatform/app-shell';
 import type { NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildEquationCard, initNimiPanels, type EquationEditorBridge } from './panels.ts';
 import {
   attachNimiShell,
   getNimiSessionState,
+  getPassiveNimiScope,
   initNimiLifecycle,
   isNimiSlotReady,
   isTutorSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   onNimiSessionCleared,
   resetNimiLifecycleForTests,
+  resolveStableViewKey,
   setRequireRuntimeOverride,
   TUTOR_SLOT_ID,
 } from './runtime.ts';
@@ -75,20 +84,107 @@ function makeFakeJsonStorage(notFoundErrorFactory?: (relativePath: string) => Er
   };
 }
 
-function makeFakeShell(initialScope: NimiAppScope | null = null, initialSlot?: NimiShellSlotState | null) {
+interface FakeShellOptions {
+  readonly slot?: NimiShellSlotState | null;
+  readonly carrier?: 'desktop' | 'hosted-web';
+  readonly identityViewKey?: string;
+  readonly webViewKey?: string | null;
+  readonly user?: { readonly displayName: string; readonly handle: string; readonly accountId?: string };
+}
+
+function makeSignedInSnapshot(options: {
+  readonly identityViewKey: string;
+  readonly user?: { readonly displayName: string; readonly handle: string; readonly accountId?: string };
+  readonly scope: NimiAppScope | null;
+  readonly runtimeStatus?: 'connected' | 'disconnected' | 'recovering';
+  readonly runtimeReason?: 'manual-disconnect' | 'signed-out';
+  readonly webViewKey?: string | null;
+  readonly pendingRevocation?: boolean;
+}): NimiAppSessionSnapshot {
+  const user = options.user ?? { displayName: 'Ada Lovelace', handle: 'ada', accountId: 'acc-1' };
+  const runtime: NimiAppSessionSnapshot['runtime'] =
+    options.scope && (options.runtimeStatus ?? 'connected') === 'connected'
+      ? { status: 'connected', scope: options.scope }
+      : options.runtimeStatus === 'recovering'
+        ? { status: 'recovering' }
+        : {
+            status: 'disconnected',
+            ...(options.runtimeReason ? { reason: options.runtimeReason } : {}),
+          };
+
+  return {
+    identity: {
+      status: 'signed-in',
+      user,
+      viewKey: options.identityViewKey,
+      signal: new AbortController().signal,
+    },
+    runtime,
+    busy: 'none',
+    issue: null,
+    pendingRevocation: options.pendingRevocation ?? false,
+    webView: options.webViewKey ? { viewKey: options.webViewKey, scope: options.scope } : null,
+  };
+}
+
+function makeSignedOutSnapshot(options?: {
+  readonly explicitReason?: boolean;
+  readonly pendingRevocation?: boolean;
+}): NimiAppSessionSnapshot {
+  return {
+    identity: { status: 'signed-out' },
+    runtime: {
+      status: 'disconnected',
+      ...(options?.explicitReason ? { reason: 'signed-out' as const } : {}),
+    },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: options?.pendingRevocation ?? false,
+    webView: null,
+  };
+}
+
+function makeFakeShell(
+  initialScope: NimiAppScope | null = null,
+  initialSlotOrOptions?: NimiShellSlotState | null | FakeShellOptions,
+) {
+  const options: FakeShellOptions =
+    initialSlotOrOptions !== undefined &&
+    initialSlotOrOptions !== null &&
+    !('slotId' in initialSlotOrOptions)
+      ? initialSlotOrOptions
+      : { slot: initialSlotOrOptions as NimiShellSlotState | null | undefined };
+
   const listeners = new Map<string, Set<(event: Event) => void>>();
   let currentScope = initialScope;
   let currentSlot: NimiShellSlotState | null =
-    initialSlot !== undefined
-      ? initialSlot
+    options.slot !== undefined
+      ? options.slot
       : {
           slotId: TUTOR_SLOT_ID,
+          capabilityContract: 'text.generate',
           label: 'AI Math & Graphing Tutor',
           modelName: 'test-math-llm',
           source: 'cloud',
           posture: 'cloud-configured',
           ready: true,
         };
+
+  const initialWebViewKey =
+    options.webViewKey !== undefined
+      ? options.webViewKey
+      : options.carrier === 'hosted-web' && initialScope
+        ? 'web-1-1'
+        : null;
+
+  let currentSnapshot: NimiAppSessionSnapshot = initialScope
+    ? makeSignedInSnapshot({
+        identityViewKey: options.identityViewKey ?? 'identity-1',
+        user: options.user,
+        scope: initialScope,
+        webViewKey: initialWebViewKey,
+      })
+    : makeSignedOutSnapshot();
 
   const shell = {
     get scope() {
@@ -97,15 +193,14 @@ function makeFakeShell(initialScope: NimiAppScope | null = null, initialSlot?: N
     set scope(next: NimiAppScope | null) {
       currentScope = next;
     },
+    get snapshot() {
+      return currentSnapshot;
+    },
+    set snapshot(next: NimiAppSessionSnapshot) {
+      currentSnapshot = next;
+    },
     setSlotState(next: NimiShellSlotState | null) {
       currentSlot = next;
-    },
-    snapshot: {
-      identity: {
-        status: initialScope ? 'signed-in' : 'signed-out',
-        user: initialScope ? { displayName: 'Ada Lovelace', handle: 'ada' } : null,
-      },
-      pendingRevocation: false,
     },
     getSlotState: vi.fn((slotId: string) => (slotId === TUTOR_SLOT_ID ? currentSlot : null)),
     addEventListener(type: string, listener: (event: Event) => void) {
@@ -189,9 +284,10 @@ describe('Nimi passive startup & slot readiness', () => {
     const { scope } = makeFakeScope('acct-slot');
     const shell = makeFakeShell(scope, {
       slotId: TUTOR_SLOT_ID,
+      capabilityContract: 'text.generate',
       label: 'AI Math & Graphing Tutor',
       modelName: '',
-      source: 'unconfigured',
+      source: 'unset',
       posture: 'unconfigured',
       ready: false,
     });
@@ -202,6 +298,7 @@ describe('Nimi passive startup & slot readiness', () => {
 
     const readySlot: NimiShellSlotState = {
       slotId: TUTOR_SLOT_ID,
+      capabilityContract: 'text.generate',
       label: 'AI Math & Graphing Tutor',
       modelName: 'qwen-math',
       source: 'local',
@@ -522,7 +619,85 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     ).rejects.toThrow('Nimi PC offline');
   });
 
-  it('preserves user state & cached worksheets on transient disconnect while aborting in-flight AI streams', async () => {
+  it('resolves canonical viewKeys across app-shell namespaces without ever falling back to identity.viewKey', () => {
+    const { scope: scope1 } = makeFakeScope('connection-1');
+    const { scope: scope2 } = makeFakeScope('connection-2');
+    const hostedShell = makeFakeShell(scope1, {
+      carrier: 'hosted-web',
+      identityViewKey: 'identity-1',
+      webViewKey: 'web-1-1',
+    });
+    const desktopShell = makeFakeShell(scope1, {
+      carrier: 'desktop',
+      identityViewKey: 'identity-1',
+    });
+
+    // Hosted Web: prefers explicit -> matching webView.viewKey -> scope.viewKey
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1)).toBe('web-1-1');
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1, 'web-1-1')).toBe('web-1-1');
+    // Unrelated scope does not inherit a stale webView.viewKey from another scope
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope2)).toBe('connection-2');
+    // Explicit null clear does not resurrect stale webView.viewKey
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, null, null)).toBeNull();
+
+    // Desktop (`webView: null`): uses scope.viewKey, NEVER identity.viewKey
+    expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, scope1)).toBe('connection-1');
+    expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, null)).toBeNull();
+  });
+
+  it('keeps Desktop (webView: null) connected across connection-1 + same-tick identity-1 state-change with zero spurious clear', async () => {
+    const storage = makeFakeJsonStorage();
+    const { scope: scope1 } = makeFakeScope('connection-1', { storage });
+    const shell = makeFakeShell(null, { carrier: 'desktop' });
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scope1 }));
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    const connectedSnapshot = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: scope1,
+      webViewKey: null,
+    });
+    shell.scope = scope1;
+    shell.snapshot = connectedSnapshot;
+    // App-shell Desktop connect sequence: nimi:scope-change + same-tick nimi:state-change
+    shell.emit('nimi:scope-change', {
+      scope: scope1,
+      viewKey: 'connection-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: connectedSnapshot });
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('connection-1');
+    expect(getPassiveNimiScope()).toBe(scope1);
+
+    const saved = await saveWorksheetToNimiPc({
+      title: 'Desktop Oscillator',
+      rows: ['y = sin(x)'],
+      mode: '2d',
+    });
+    expect(saved.status).toBe('saved');
+
+    // Subsequent benign state-change on the same Desktop identity/connection must not clear
+    shell.emit('nimi:state-change', { snapshot: connectedSnapshot });
+    unsub();
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('connection-1');
+    expect(getCachedWorksheets()).toHaveLength(1);
+    expect((await listWorksheetsPassive())).toMatchObject({
+      connected: true,
+      viewKey: 'connection-1',
+    });
+  });
+
+  it('preserves Hosted Web worksheets & state across web-1-1 + connection-1 -> transient-disconnect -> connection-2 reconnect', async () => {
     const cancelSpy = vi.fn(async () => undefined);
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
@@ -530,7 +705,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     });
 
     const storageA = makeFakeJsonStorage();
-    const { scope: scopeA } = makeFakeScope('acct-a', {
+    const { scope: scope1, controller: controller1 } = makeFakeScope('connection-1', {
       storage: storageA,
       streamTurn: async () => ({
         cancel: cancelSpy,
@@ -542,94 +717,536 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       }),
     });
 
-    const shell = makeFakeShell(scopeA);
+    const shell = makeFakeShell(null, { carrier: 'hosted-web' });
     attachNimiShell(shell as unknown as NimiShellElement);
-    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scope1 }));
 
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    // 1. Hosted Web connect (`web-1-1` + `connection-1` + `identity-1`) + same-tick state-change
+    const connectedSnap1 = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+    shell.scope = scope1;
+    shell.snapshot = connectedSnap1;
+    shell.emit('nimi:scope-change', {
+      scope: scope1,
+      viewKey: 'web-1-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: connectedSnap1 });
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+
+    // Save and list worksheets — both must key under canonical `web-1-1`, NOT `connection-1`
     const saved = await saveWorksheetToNimiPc({
       title: 'Transient Test Graph',
       rows: ['y = sin(x)'],
       mode: '2d',
     });
     expect(saved.status).toBe('saved');
+
+    const listedConnected = await connectAndListWorksheets();
+    expect(listedConnected).toMatchObject({ status: 'connected', viewKey: 'web-1-1' });
     expect(getCachedWorksheets()).toHaveLength(1);
 
-    const clearedSpy = vi.fn();
-    const unsub = onNimiSessionCleared(clearedSpy);
-
+    // 2. Retained transient disconnect (`web-1-1`, `scope: null`) aborts active AI stream but preserves cache
+    const transientSnap = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: null,
+      runtimeStatus: 'recovering',
+      webViewKey: 'web-1-1',
+    });
     const streamPromise = streamTutorTurn({
       mode: 'nl-to-eq',
       prompt: 'Plot a wave',
       onDelta: () => {
+        controller1.abort('transient-disconnect');
         shell.scope = null;
+        shell.snapshot = transientSnap;
+        shell.emit('nimi:disconnected', { manual: false, retained: true });
         shell.emit('nimi:scope-change', {
           scope: null,
-          viewKey: 'acct-a',
+          viewKey: 'web-1-1',
           retained: true,
           reason: 'transient-disconnect',
         });
+        shell.emit('nimi:state-change', { snapshot: transientSnap });
         release();
       },
     });
 
     const streamResult = await streamPromise;
-    unsub();
-
-    // In-flight AI stream was aborted cleanly
     expect(cancelSpy).toHaveBeenCalled();
     expect(streamResult).toEqual({ ok: false, cancelled: true, partialText: 'In progress...' });
-    // Session is disconnected, but retained state and cached worksheets were NOT wiped
     expect(getNimiSessionState().connected).toBe(false);
-    expect(getNimiSessionState().viewKey).toBe('acct-a');
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
     expect(clearedSpy).not.toHaveBeenCalled();
     expect(getCachedWorksheets()).toHaveLength(1);
-    expect((await listWorksheetsPassive()).items).toHaveLength(1);
-  });
 
-  it('purges private Nimi PC worksheet caches on explicit sign-out, revocation, or account switch', async () => {
-    const storageA = makeFakeJsonStorage();
-    const { scope: scopeA } = makeFakeScope('acct-a', { storage: storageA });
-    const shell = makeFakeShell(scopeA);
-    attachNimiShell(shell as unknown as NimiShellElement);
-    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+    // Passive listing during transient disconnect matches 'web-1-1' === 'web-1-1' and preserves worksheets
+    const passiveDuringOutage = await listWorksheetsPassive();
+    expect(passiveDuringOutage.connected).toBe(false);
+    expect(passiveDuringOutage.viewKey).toBe('web-1-1');
+    expect(passiveDuringOutage.items).toHaveLength(1);
+    expect(passiveDuringOutage.items[0].title).toBe('Transient Test Graph');
 
-    const saved = await saveWorksheetToNimiPc({
-      title: 'Account A Graph',
-      rows: ['y = sin(x) + cos(2x)'],
-      mode: '2d',
+    // 3. Reconnect with a new transport connection (`connection-2`) on the SAME Hosted Web view (`web-1-1`)
+    const { scope: scope2 } = makeFakeScope('connection-2', { storage: storageA });
+    const reconnectedSnap = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: scope2,
+      webViewKey: 'web-1-1',
     });
-    expect(saved.status).toBe('saved');
-    expect(getCachedWorksheets()).toHaveLength(1);
-
-    // 1. Switch account from acct-a -> acct-b: Account A's cached worksheets are purged immediately
-    const storageB = makeFakeJsonStorage();
-    const { scope: scopeB } = makeFakeScope('acct-b', { storage: storageB });
-    shell.scope = scopeB;
+    shell.scope = scope2;
+    shell.snapshot = reconnectedSnap;
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scope2 }));
     shell.emit('nimi:scope-change', {
-      scope: scopeB,
-      viewKey: 'acct-b',
-      retained: false,
+      scope: scope2,
+      viewKey: 'web-1-1',
+      retained: true,
       reason: 'connected',
     });
+    shell.emit('nimi:state-change', { snapshot: reconnectedSnap });
+    unsub();
 
-    expect(getCachedWorksheets()).toEqual([]);
-    expect(getNimiSessionState().viewKey).toBe('acct-b');
-
-    // Save something under Account B, then explicitly sign out
-    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
-    await saveWorksheetToNimiPc({ title: 'Account B Graph', rows: ['y = x^3'], mode: '2d' });
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getPassiveNimiScope()).toBe(scope2);
     expect(getCachedWorksheets()).toHaveLength(1);
+    const passiveAfterReconnect = await listWorksheetsPassive();
+    expect(passiveAfterReconnect.connected).toBe(true);
+    expect(passiveAfterReconnect.viewKey).toBe('web-1-1');
+    expect(passiveAfterReconnect.items).toHaveLength(1);
+  });
 
-    // 2. Explicit sign-out clears private Nimi PC cache completely
-    shell.scope = null;
-    shell.emit('nimi:scope-change', {
-      scope: null,
-      viewKey: null,
-      retained: false,
-      reason: 'signed-out',
+  it('purges private Nimi PC caches and wsTitleInput.value on cross-account switches (web-1-1 -> web-2-1 and identity-1 -> identity-2) while keeping canvas equations', async () => {
+    const { body, wsCloseBtn } = stubPanelDom();
+    const replaceRows = vi.fn();
+    const bridge: EquationEditorBridge = {
+      getGraphContext: () => ({ mode: '2d', rows: [{ text: 'y = sin(x) + cos(2x)' }] }),
+      getRows: () => ['y = sin(x) + cos(2x)'],
+      getMode: () => '2d',
+      insertRows: vi.fn(),
+      replaceRows,
+      showNotice: vi.fn(),
+    };
+
+    try {
+      initNimiPanels(bridge);
+      const wsTitleInput = body.find(el => el.id === 'nimi-worksheet-title')!;
+
+      const storageA = makeFakeJsonStorage();
+      const { scope: scopeA } = makeFakeScope('connection-1', { storage: storageA });
+      const shell = makeFakeShell(scopeA, {
+        carrier: 'hosted-web',
+        identityViewKey: 'identity-1',
+        webViewKey: 'web-1-1',
+      });
+      attachNimiShell(shell as unknown as NimiShellElement);
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+
+      wsTitleInput.value = 'Account A Private Graph';
+      const saved = await saveWorksheetToNimiPc({
+        title: 'Account A Private Graph',
+        rows: ['y = sin(x) + cos(2x)'],
+        mode: '2d',
+      });
+      expect(saved.status).toBe('saved');
+      expect(getCachedWorksheets()).toHaveLength(1);
+
+      const clearedSpy = vi.fn();
+      const unsub = onNimiSessionCleared(clearedSpy);
+
+      // 1. Hosted Web cross-account switch: web-1-1 -> web-2-1 (with identity-1 -> identity-2)
+      const storageB = makeFakeJsonStorage();
+      const { scope: scopeB } = makeFakeScope('connection-2', { storage: storageB });
+      const accountBSnap = makeSignedInSnapshot({
+        identityViewKey: 'identity-2',
+        user: { displayName: 'Grace Hopper', handle: 'grace', accountId: 'acc-2' },
+        scope: scopeB,
+        webViewKey: 'web-2-1',
+      });
+      shell.scope = scopeB;
+      shell.snapshot = accountBSnap;
+      shell.emit('nimi:scope-change', {
+        scope: scopeB,
+        viewKey: 'web-2-1',
+        retained: false,
+        reason: 'connected',
+      });
+      shell.emit('nimi:state-change', { snapshot: accountBSnap });
+
+      expect(clearedSpy).toHaveBeenCalledWith('Nimi account switched');
+      expect(getCachedWorksheets()).toEqual([]);
+      expect(getNimiSessionState().viewKey).toBe('web-2-1');
+      expect(wsTitleInput.value).toBe('');
+      // User's canvas equations are never overwritten on account switch
+      expect(replaceRows).not.toHaveBeenCalled();
+
+      // Save under Account B, restore title input, then trigger state-change-only identity switch (identity-2 -> identity-3)
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+      wsTitleInput.value = 'Account B Private Graph';
+      await saveWorksheetToNimiPc({ title: 'Account B Private Graph', rows: ['y = x^3'], mode: '2d' });
+      expect(getCachedWorksheets()).toHaveLength(1);
+
+      clearedSpy.mockClear();
+      const accountCSnap = makeSignedInSnapshot({
+        identityViewKey: 'identity-3',
+        user: { displayName: 'Emmy Noether', handle: 'emmy', accountId: 'acc-3' },
+        scope: null,
+        runtimeStatus: 'disconnected',
+        webViewKey: null,
+      });
+      shell.scope = null;
+      shell.snapshot = accountCSnap;
+      shell.emit('nimi:state-change', { snapshot: accountCSnap });
+      unsub();
+
+      expect(clearedSpy).toHaveBeenCalledWith('Nimi account switched');
+      // Never leaks identity-* into active viewKey (Desktop disconnected => null)
+      expect(getNimiSessionState().viewKey).toBeNull();
+      expect(getNimiSessionState().connected).toBe(false);
+      expect(getCachedWorksheets()).toEqual([]);
+      expect(wsTitleInput.value).toBe('');
+      expect(replaceRows).not.toHaveBeenCalled();
+    } finally {
+      wsCloseBtn.click();
+    }
+  });
+
+  it('handles manual-disconnect and revoked followed by nimi:state-change-only explicit signed-out cleanly', async () => {
+    const { body, wsCloseBtn } = stubPanelDom();
+    const bridge: EquationEditorBridge = {
+      getGraphContext: () => ({ mode: '2d', rows: [{ text: 'y = cos(x)' }] }),
+      getRows: () => ['y = cos(x)'],
+      getMode: () => '2d',
+      insertRows: vi.fn(),
+      replaceRows: vi.fn(),
+      showNotice: vi.fn(),
+    };
+
+    try {
+      initNimiPanels(bridge);
+      const wsTitleInput = body.find(el => el.id === 'nimi-worksheet-title')!;
+
+      const storageA = makeFakeJsonStorage();
+      const { scope: scopeA } = makeFakeScope('connection-1', { storage: storageA });
+      const shell = makeFakeShell(scopeA, {
+        carrier: 'hosted-web',
+        identityViewKey: 'identity-1',
+        webViewKey: 'web-1-1',
+      });
+      attachNimiShell(shell as unknown as NimiShellElement);
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+
+      await saveWorksheetToNimiPc({ title: 'Account A Sheet', rows: ['y = cos(x)'], mode: '2d' });
+      expect(getCachedWorksheets()).toHaveLength(1);
+      expect(getNimiSessionState().tutorSlot).not.toBeNull();
+
+      const clearedSpy = vi.fn();
+      const unsub = onNimiSessionCleared(clearedSpy);
+
+      // 1. manual-disconnect (still signed in as identity-1; scope & viewKey become null)
+      const manualDisconnectSnap = makeSignedInSnapshot({
+        identityViewKey: 'identity-1',
+        scope: null,
+        runtimeStatus: 'disconnected',
+        runtimeReason: 'manual-disconnect',
+        webViewKey: null,
+      });
+      shell.scope = null;
+      shell.snapshot = manualDisconnectSnap;
+      shell.emit('nimi:scope-change', {
+        scope: null,
+        viewKey: null,
+        retained: false,
+        reason: 'manual-disconnect',
+      });
+      shell.emit('nimi:disconnected', { manual: true, retained: false });
+      shell.emit('nimi:state-change', { snapshot: manualDisconnectSnap });
+
+      expect(getNimiSessionState().connected).toBe(false);
+      expect(getNimiSessionState().viewKey).toBeNull();
+      expect(getCachedWorksheets()).toEqual([]);
+
+      // Simulate user still having a title typed or slot summary cached prior to explicit sign-out
+      wsTitleInput.value = 'Draft Before Signout';
+      clearedSpy.mockClear();
+
+      // 2. nimi:state-change-only explicit signed-out (app-shell omits nimi:scope-change when scope/viewKey already null)
+      const explicitSignedOutSnap = makeSignedOutSnapshot({ explicitReason: true });
+      shell.snapshot = explicitSignedOutSnap;
+      shell.emit('nimi:state-change', { snapshot: explicitSignedOutSnap });
+
+      expect(clearedSpy).toHaveBeenCalledTimes(1);
+      expect(clearedSpy).toHaveBeenCalledWith('Nimi session signed out');
+      expect(getNimiSessionState()).toMatchObject({
+        connected: false,
+        viewKey: null,
+        accountLabel: null,
+        tutorSlot: null,
+      });
+      expect(wsTitleInput.value).toBe('');
+
+      // 3. Reconnect, then nimi:revoked -> nimi:state-change-only explicit signed-out cleans up cleanly too
+      const { scope: scopeB } = makeFakeScope('connection-2', { storage: makeFakeJsonStorage() });
+      const reconnectedSnap = makeSignedInSnapshot({
+        identityViewKey: 'identity-2',
+        scope: scopeB,
+        webViewKey: 'web-2-1',
+      });
+      shell.scope = scopeB;
+      shell.snapshot = reconnectedSnap;
+      shell.emit('nimi:scope-change', {
+        scope: scopeB,
+        viewKey: 'web-2-1',
+        retained: false,
+        reason: 'connected',
+      });
+      shell.emit('nimi:state-change', { snapshot: reconnectedSnap });
+      expect(getNimiSessionState().connected).toBe(true);
+      expect(getNimiSessionState().tutorSlot).not.toBeNull();
+
+      clearedSpy.mockClear();
+      shell.scope = null;
+      shell.snapshot = makeSignedOutSnapshot({ pendingRevocation: false });
+      shell.emit('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
+      expect(clearedSpy).toHaveBeenCalledWith('Nimi session revoked');
+      expect(getNimiSessionState().tutorSlot).toBeNull();
+
+      // Now explicit signed-out via nimi:state-change only after revocation
+      wsTitleInput.value = 'Title After Revoke';
+      clearedSpy.mockClear();
+      const postRevokeSignedOutSnap = makeSignedOutSnapshot({ explicitReason: true, pendingRevocation: false });
+      shell.snapshot = postRevokeSignedOutSnap;
+      shell.emit('nimi:state-change', { snapshot: postRevokeSignedOutSnap });
+      expect(clearedSpy).toHaveBeenCalledTimes(1);
+      expect(clearedSpy).toHaveBeenCalledWith('Nimi session signed out');
+      expect(getNimiSessionState()).toMatchObject({
+        connected: false,
+        viewKey: null,
+        accountLabel: null,
+        tutorSlot: null,
+      });
+      expect(wsTitleInput.value).toBe('');
+
+      // Non-explicit guest signed-out state-change when already signed out must NOT spuriously re-clear
+      clearedSpy.mockClear();
+      shell.emit('nimi:state-change', { snapshot: makeSignedOutSnapshot({ explicitReason: false }) });
+      expect(clearedSpy).not.toHaveBeenCalled();
+
+      unsub();
+    } finally {
+      wsCloseBtn.click();
+    }
+  });
+});
+
+class FakeClassList {
+  private readonly classes = new Set<string>();
+  add(...names: string[]): void {
+    for (const n of names) this.classes.add(n);
+  }
+  remove(...names: string[]): void {
+    for (const n of names) this.classes.delete(n);
+  }
+  toggle(name: string, force?: boolean): boolean {
+    if (force === true) {
+      this.classes.add(name);
+      return true;
+    }
+    if (force === false) {
+      this.classes.delete(name);
+      return false;
+    }
+    if (this.classes.has(name)) {
+      this.classes.delete(name);
+      return false;
+    }
+    this.classes.add(name);
+    return true;
+  }
+  contains(name: string): boolean {
+    return this.classes.has(name);
+  }
+}
+
+class FakeDomElement {
+  readonly tagName: string;
+  id = '';
+  className = '';
+  textContent = '';
+  type = '';
+  value = '';
+  placeholder = '';
+  title = '';
+  rows = 0;
+  maxLength = 0;
+  disabled = false;
+  hidden = false;
+  readonly style: Record<string, string> = {};
+  readonly classList = new FakeClassList();
+  readonly dataset: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeDomElement[] = [];
+  private readonly listeners = new Map<string, Array<(event?: unknown) => void>>();
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  append(...nodes: FakeDomElement[]): void {
+    this.children.push(...nodes);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  addEventListener(type: string, listener: (event?: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  click(): void {
+    for (const listener of this.listeners.get('click') ?? []) {
+      listener({ preventDefault: () => undefined, stopPropagation: () => undefined });
+    }
+  }
+
+  focus(): void {
+    // No-op in synthetic DOM test harness.
+  }
+
+  find(predicate: (el: FakeDomElement) => boolean): FakeDomElement | null {
+    if (predicate(this)) return this;
+    for (const child of this.children) {
+      const hit = child.find(predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+}
+
+function stubPanelDom() {
+  const body = new FakeDomElement('body');
+  const tutorToggle = new FakeDomElement('button');
+  tutorToggle.id = 'nimi-tutor-toggle';
+  const worksheetsToggle = new FakeDomElement('button');
+  worksheetsToggle.id = 'nimi-worksheets-toggle';
+
+  vi.stubGlobal('window', {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('document', {
+    body,
+    createElement: (tag: string) => new FakeDomElement(tag),
+    createTextNode: (text: string) => {
+      const node = new FakeDomElement('#text');
+      node.textContent = text;
+      return node;
+    },
+    getElementById: (id: string) => {
+      if (id === 'nimi-tutor-toggle') return tutorToggle;
+      if (id === 'nimi-worksheets-toggle') return worksheetsToggle;
+      return body.find(el => el.id === id);
+    },
+    querySelector: () => null,
+  });
+
+  return {
+    body,
+    tutorToggle,
+    worksheetsToggle,
+    get wsCloseBtn() {
+      const drawer = body.find(el => el.id === 'nimi-worksheets-drawer');
+      return drawer?.find(el => el.getAttribute('aria-label') === 'Close Worksheets') ?? new FakeDomElement('button');
+    },
+  };
+}
+
+describe('AI formula confirmation before modifying the formula editor', () => {
+  it('requires explicit user confirmation before inserting or replacing equations and cancels cleanly', () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new FakeDomElement(tag),
     });
-    expect(getNimiSessionState().connected).toBe(false);
-    expect(getNimiSessionState().viewKey).toBeNull();
-    expect(getCachedWorksheets()).toEqual([]);
+
+    const insertRows = vi.fn();
+    const replaceRows = vi.fn();
+    const showNotice = vi.fn();
+    const bridge: EquationEditorBridge = {
+      getGraphContext: () => ({ mode: '2d', rows: [{ text: 'y = x^2' }] }),
+      getRows: () => ['y = x^2'],
+      getMode: () => '2d',
+      insertRows,
+      replaceRows,
+      showNotice,
+    };
+
+    const block = extractAndValidateEquations('```equation\na = 2\ny = sin(a x)\n```')[0];
+    const card = buildEquationCard(block, bridge) as unknown as FakeDomElement;
+
+    const insertBtn = card.find(el => el.dataset.nimiAction === 'insert')!;
+    const replaceBtn = card.find(el => el.dataset.nimiAction === 'replace')!;
+    const confirmBox = card.find(el => el.className === 'nimi-eq-confirm')!;
+    const confirmMsg = card.find(el => el.className === 'nimi-eq-confirm-msg')!;
+    const confirmApplyBtn = card.find(el => el.dataset.nimiConfirm === 'apply')!;
+    const confirmCancelBtn = card.find(el => el.dataset.nimiConfirm === 'cancel')!;
+
+    // Rendering the AI formula card never mutates the editor automatically
+    expect(confirmBox.hidden).toBe(true);
+    expect(insertRows).not.toHaveBeenCalled();
+    expect(replaceRows).not.toHaveBeenCalled();
+
+    // Clicking "Replace Graph" asks for explicit confirmation without overwriting yet
+    replaceBtn.click();
+    expect(confirmBox.hidden).toBe(false);
+    expect(confirmBox.getAttribute('data-pending-action')).toBe('replace');
+    expect(confirmMsg.textContent).toContain('Overwrite 1 existing row');
+    expect(replaceRows).not.toHaveBeenCalled();
+
+    // Clicking "Cancel" leaves the formula editor untouched
+    confirmCancelBtn.click();
+    expect(confirmBox.hidden).toBe(true);
+    expect(replaceRows).not.toHaveBeenCalled();
+
+    // Clicking "Insert into Graph" -> "Confirm Insert" appends only after explicit confirmation
+    insertBtn.click();
+    expect(confirmBox.hidden).toBe(false);
+    expect(confirmBox.getAttribute('data-pending-action')).toBe('insert');
+    expect(insertRows).not.toHaveBeenCalled();
+
+    confirmApplyBtn.click();
+    expect(confirmBox.hidden).toBe(true);
+    expect(insertRows).toHaveBeenCalledTimes(1);
+    expect(insertRows).toHaveBeenCalledWith(['a = 2', 'y = sin(a x)']);
+    expect(replaceRows).not.toHaveBeenCalled();
+
+    // Clicking "Replace Graph" -> "Confirm Replace" overwrites only after explicit confirmation
+    replaceBtn.click();
+    expect(replaceRows).not.toHaveBeenCalled();
+    confirmApplyBtn.click();
+    expect(confirmBox.hidden).toBe(true);
+    expect(replaceRows).toHaveBeenCalledTimes(1);
+    expect(replaceRows).toHaveBeenCalledWith(['a = 2', 'y = sin(a x)']);
   });
 });

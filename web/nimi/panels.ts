@@ -93,7 +93,7 @@ function appendInlineMarkdown(parent: HTMLElement, text: string): void {
   }
 }
 
-function buildEquationCard(
+export function buildEquationCard(
   block: ValidatedEquationBlock,
   bridge: EquationEditorBridge,
 ): HTMLElement {
@@ -114,30 +114,116 @@ function buildEquationCard(
   const actions = document.createElement('div');
   actions.className = 'nimi-eq-card-actions';
 
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'nimi-btn nimi-btn-subtle';
+  copyBtn.textContent = 'Copy';
+  copyBtn.addEventListener('click', () => {
+    const text = block.rows.join('\n');
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => bridge.showNotice(`Copied ${block.rows.length} equation row${block.rows.length === 1 ? '' : 's'}.`))
+        .catch(() => bridge.showNotice('Select and copy the equation rows from the card above.'));
+    } else {
+      bridge.showNotice('Select and copy the equation rows from the card above.');
+    }
+  });
+
   const insertBtn = document.createElement('button');
   insertBtn.type = 'button';
   insertBtn.className = 'nimi-btn nimi-btn-primary';
+  insertBtn.dataset.nimiAction = 'insert';
   insertBtn.textContent = 'Insert into Graph';
-  insertBtn.addEventListener('click', () => {
-    bridge.insertRows(block.rows);
-    bridge.showNotice(`Inserted ${block.rows.length} equation row${block.rows.length === 1 ? '' : 's'} into graph.`);
-  });
 
   const replaceBtn = document.createElement('button');
   replaceBtn.type = 'button';
   replaceBtn.className = 'nimi-btn nimi-btn-subtle';
+  replaceBtn.dataset.nimiAction = 'replace';
   replaceBtn.textContent = 'Replace Graph';
-  replaceBtn.addEventListener('click', () => {
-    bridge.replaceRows(block.rows);
-    bridge.showNotice(`Replaced graph with ${block.rows.length} equation row${block.rows.length === 1 ? '' : 's'}.`);
-  });
 
-  actions.append(insertBtn, replaceBtn);
+  actions.append(copyBtn, insertBtn, replaceBtn);
   header.append(badge, actions);
 
   const pre = document.createElement('pre');
   pre.className = 'nimi-eq-code';
   pre.textContent = block.rows.join('\n');
+
+  const confirmBox = document.createElement('div');
+  confirmBox.className = 'nimi-eq-confirm';
+  confirmBox.setAttribute('role', 'region');
+  confirmBox.setAttribute('aria-live', 'polite');
+  confirmBox.hidden = true;
+
+  const confirmMsg = document.createElement('p');
+  confirmMsg.className = 'nimi-eq-confirm-msg';
+
+  const confirmActions = document.createElement('div');
+  confirmActions.className = 'nimi-eq-confirm-actions';
+
+  const confirmApplyBtn = document.createElement('button');
+  confirmApplyBtn.type = 'button';
+  confirmApplyBtn.dataset.nimiConfirm = 'apply';
+  confirmApplyBtn.className = 'nimi-btn nimi-btn-primary';
+
+  const confirmCancelBtn = document.createElement('button');
+  confirmCancelBtn.type = 'button';
+  confirmCancelBtn.dataset.nimiConfirm = 'cancel';
+  confirmCancelBtn.className = 'nimi-btn nimi-btn-subtle';
+  confirmCancelBtn.textContent = 'Cancel';
+
+  confirmActions.append(confirmApplyBtn, confirmCancelBtn);
+  confirmBox.append(confirmMsg, confirmActions);
+
+  let pendingAction: 'insert' | 'replace' | null = null;
+
+  const closeConfirm = () => {
+    pendingAction = null;
+    confirmBox.hidden = true;
+    confirmBox.removeAttribute('data-pending-action');
+  };
+
+  const requestConfirm = (action: 'insert' | 'replace') => {
+    pendingAction = action;
+    confirmBox.hidden = false;
+    confirmBox.setAttribute('data-pending-action', action);
+
+    const incomingLabel = `${block.rows.length} AI-generated row${block.rows.length === 1 ? '' : 's'}`;
+    const warningSuffix =
+      block.errors.length > 0
+        ? ` Includes ${block.errors.length} syntax warning${block.errors.length === 1 ? '' : 's'}.`
+        : '';
+
+    if (action === 'insert') {
+      confirmMsg.textContent = `Append ${incomingLabel} to the formula editor?${warningSuffix}`;
+      confirmApplyBtn.textContent = 'Confirm Insert';
+      confirmApplyBtn.className = 'nimi-btn nimi-btn-primary';
+    } else {
+      const existingCount = bridge.getRows().filter(r => r.trim().length > 0).length;
+      confirmMsg.textContent =
+        existingCount > 0
+          ? `Overwrite ${existingCount} existing row${existingCount === 1 ? '' : 's'} in the formula editor with ${incomingLabel}?${warningSuffix}`
+          : `Load ${incomingLabel} into the formula editor?${warningSuffix}`;
+      confirmApplyBtn.textContent = 'Confirm Replace';
+      confirmApplyBtn.className = 'nimi-btn nimi-btn-danger';
+    }
+    confirmApplyBtn.focus();
+  };
+
+  insertBtn.addEventListener('click', () => requestConfirm('insert'));
+  replaceBtn.addEventListener('click', () => requestConfirm('replace'));
+  confirmCancelBtn.addEventListener('click', closeConfirm);
+  confirmApplyBtn.addEventListener('click', () => {
+    const action = pendingAction;
+    closeConfirm();
+    if (action === 'insert') {
+      bridge.insertRows(block.rows);
+      bridge.showNotice(`Inserted ${block.rows.length} equation row${block.rows.length === 1 ? '' : 's'} into graph.`);
+    } else if (action === 'replace') {
+      bridge.replaceRows(block.rows);
+      bridge.showNotice(`Replaced graph with ${block.rows.length} equation row${block.rows.length === 1 ? '' : 's'}.`);
+    }
+  });
 
   card.append(header, pre);
 
@@ -152,6 +238,7 @@ function buildEquationCard(
     card.append(warnList);
   }
 
+  card.append(confirmBox);
   return card;
 }
 
@@ -976,6 +1063,7 @@ export function initNimiPanels(bridge: EquationEditorBridge): {
 
     activeWorksheetId = null;
     activeWorksheetTitle = '';
+    wsTitleInput.value = '';
     worksheetItems = [];
     setStatus(wsStatusEl, '', 'info');
     if (activeDrawer === 'worksheets') {

@@ -7,6 +7,7 @@ import {
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
   onNimiSessionCleared,
+  resolveScopeViewKey,
 } from './runtime.ts';
 
 export const WORKSHEET_INDEX_FORMAT = 'equation-io.nimi-worksheets-index/v1';
@@ -229,12 +230,13 @@ export async function listWorksheetsPassive(): Promise<{
 
   const index = await readIndex(scope.client.storage);
   const items = [...(index?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const viewKey = resolveScopeViewKey(scope);
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey,
     items,
     revision: index?.revision ?? 0,
   };
-  return { connected: true, viewKey: scope.viewKey, items };
+  return { connected: true, viewKey, items };
 }
 
 /** Explicit user-initiated connect & list for the Worksheets drawer. */
@@ -257,12 +259,13 @@ export async function connectAndListWorksheets(): Promise<ListWorksheetsResult> 
 
   const index = await readIndex(scope.client.storage);
   const items = [...(index?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const viewKey = resolveScopeViewKey(scope);
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey,
     items,
     revision: index?.revision ?? 0,
   };
-  return { status: 'connected', viewKey: scope.viewKey, items };
+  return { status: 'connected', viewKey, items };
 }
 
 export async function saveWorksheetToNimiPc(input: SaveWorksheetInput): Promise<SaveWorksheetResult> {
@@ -341,7 +344,7 @@ export async function saveWorksheetToNimiPc(input: SaveWorksheetInput): Promise<
   }
 
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey: resolveScopeViewKey(scope),
     items: nextItems,
     revision: nextIndex.revision,
   };
@@ -420,7 +423,7 @@ export async function deleteWorksheetFromNimiPc(id: string): Promise<DeleteWorks
   await storage.writeJson(WORKSHEET_INDEX_PATH, serializeWorksheetIndex(nextIndex));
 
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey: resolveScopeViewKey(scope),
     items: nextItems,
     revision: nextIndex.revision,
   };

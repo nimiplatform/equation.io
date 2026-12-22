@@ -1,49 +1,14 @@
 /* Nimi Math Tutor & Worksheets UI — inherits Equation.io's light/dark CSS tokens. */
 
-#nimi-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-top: 1px solid var(--divider);
-  margin-top: 4px;
-  padding: 5px 4px 2px;
+#panel-links {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  row-gap: 2px;
 }
 
-#nimi-bar button {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--panel-border);
-  border-radius: 3px;
-  background: transparent;
-  color: var(--summary);
-  font:
-    500 11.5px/1.3 ui-sans-serif,
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    sans-serif;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition:
-    background 0.12s,
-    color 0.12s,
-    border-color 0.12s;
-}
-
-#nimi-bar button:hover {
-  background: var(--ex-hover-bg);
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--panel-border));
-}
-
-#nimi-bar button.is-active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+#panel-links button.is-active {
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .nimi-drawer {
@@ -399,6 +364,33 @@
   font-size: 11px;
 }
 
+.nimi-eq-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--accent) 8%, var(--row-focus));
+}
+
+.nimi-eq-confirm[hidden] {
+  display: none;
+}
+
+.nimi-eq-confirm-msg {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.nimi-eq-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Worksheets drawer */
 .nimi-ws-save-form {
   display: flex;
@@ -492,7 +484,8 @@
   color: var(--error);
 }
 
-html[data-embed] #nimi-bar,
+html[data-embed] #nimi-tutor-toggle,
+html[data-embed] #nimi-worksheets-toggle,
 html[data-embed] .nimi-drawer {
   display: none;
 }
