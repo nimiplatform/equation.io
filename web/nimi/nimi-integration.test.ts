@@ -14,11 +14,13 @@ import {
   getNimiSessionState,
   getPassiveNimiScope,
   initNimiLifecycle,
+  isNimiSessionRevoked,
   isNimiSlotReady,
   isTutorSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   onNimiSessionCleared,
   resetNimiLifecycleForTests,
+  resolveScopeViewKey,
   resolveStableViewKey,
   setRequireRuntimeOverride,
   TUTOR_SLOT_ID,
@@ -567,6 +569,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       return err;
     });
     const { scope: electronScope } = makeFakeScope('acct-el', { storage: electronStorage });
+    attachNimiShell(makeFakeShell(electronScope) as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: electronScope }));
 
     const missingElectron = await loadWorksheetFromNimiPc('nonexistent-id');
@@ -579,6 +582,8 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       return err;
     });
     const { scope: grpcScope } = makeFakeScope('acct-grpc', { storage: grpcStorage });
+    resetNimiLifecycleForTests();
+    attachNimiShell(makeFakeShell(grpcScope) as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: grpcScope }));
 
     const listedEmpty = await connectAndListWorksheets();
@@ -587,6 +592,8 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     // 3. Non-not-found errors (e.g., plain message containing 'missing' without a storage not-found code) propagate
     const failingStorage = makeFakeJsonStorage(() => new Error('Network error: missing auth header'));
     const { scope: failScope } = makeFakeScope('acct-fail', { storage: failingStorage });
+    resetNimiLifecycleForTests();
+    attachNimiShell(makeFakeShell(failScope) as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: failScope }));
 
     await expect(loadWorksheetFromNimiPc('some-id')).rejects.toThrow('Network error: missing auth header');
@@ -614,6 +621,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     const failingStorage = makeFakeJsonStorage();
     failingStorage.writeJson.mockRejectedValueOnce(new Error('Nimi PC offline'));
     const { scope } = makeFakeScope('acct-a', { storage: failingStorage });
+    attachNimiShell(makeFakeShell(scope) as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope }));
 
     await expect(
@@ -625,7 +633,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     ).rejects.toThrow('Nimi PC offline');
   });
 
-  it('resolves canonical viewKeys across app-shell namespaces without ever falling back to identity.viewKey', () => {
+  it('resolves canonical viewKeys strictly from snapshot.view without falling back to identity.viewKey or ephemeral scope.viewKey', () => {
     const { scope: scope1 } = makeFakeScope('connection-1');
     const { scope: scope2 } = makeFakeScope('connection-2');
     const hostedShell = makeFakeShell(scope1, {
@@ -638,17 +646,29 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       identityViewKey: 'identity-1',
     });
 
-    // Hosted Web: prefers explicit -> matching view.viewKey -> scope.viewKey
+    // Hosted Web: resolves canonical view.viewKey only for matching view.scope
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1)).toBe('web-1-1');
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1, 'web-1-1')).toBe('web-1-1');
-    // Unrelated scope does not inherit a stale view.viewKey from another scope
-    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope2)).toBe('connection-2');
+    // Unrelated or superseded scope fails closed (null) and never leaks ephemeral scope.viewKey
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope2)).toBeNull();
+    expect(resolveStableViewKey(null, scope1)).toBeNull();
     // Explicit null clear does not resurrect stale view.viewKey
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, null, null)).toBeNull();
 
-    // Desktop: uses scope.viewKey, NEVER identity.viewKey
+    // Desktop: uses snapshot.view.viewKey for matching scope, NEVER identity.viewKey or mismatched scope.viewKey
     expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, scope1)).toBe('connection-1');
     expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, null)).toBe('connection-1');
+    expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, scope2)).toBeNull();
+
+    // Revoked snapshot always fails closed to null
+    hostedShell.snapshot = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: scope1,
+      hostedViewKey: 'web-1-1',
+      revoked: true,
+    });
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1)).toBeNull();
+    expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1, 'web-1-1')).toBeNull();
   });
 
   it('reads the admitted view on ready when attached before the shell upgrades', () => {
@@ -1470,5 +1490,89 @@ describe('Stale-account write-back isolation & 0.28.0 revocation deduplication',
     expect(getCachedWorksheets()).toEqual([]);
 
     unsub();
+  });
+
+  it('fails closed with zero storage I/O and never leaks ephemeral scope.viewKey when revoked or superseded', async () => {
+    const activeStorage = makeFakeJsonStorage();
+    const staleStorage = makeFakeJsonStorage();
+    const { scope: activeScope } = makeFakeScope('connection-active', { storage: activeStorage });
+    const { scope: staleScope } = makeFakeScope('connection-ephemeral-stale', { storage: staleStorage });
+
+    const shell = makeFakeShell(activeScope, {
+      carrier: 'hosted-web',
+      identityViewKey: 'identity-1',
+      hostedViewKey: 'web-1-1',
+    });
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    // Save one legitimate worksheet under canonical viewKey 'web-1-1'
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: activeScope }));
+    const initialSave = await saveWorksheetToNimiPc({
+      title: 'Canonical Sheet',
+      rows: ['y = sin(x)'],
+      mode: '2d',
+    });
+    expect(initialSave.status).toBe('saved');
+    expect(resolveScopeViewKey(activeScope)).toBe('web-1-1');
+    expect(getCachedWorksheets()).toHaveLength(1);
+
+    // 1. Superseded scope (snapshot.view.scope !== staleScope, revoked: false)
+    expect(isNimiSessionRevoked()).toBe(false);
+    expect(resolveScopeViewKey(staleScope)).toBeNull();
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: staleScope }));
+
+    expect(await connectAndListWorksheets()).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(
+      await saveWorksheetToNimiPc({
+        title: 'Superseded Save',
+        rows: ['y = cos(x)'],
+        mode: '2d',
+      }),
+    ).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(await loadWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'disconnected' });
+    expect(await deleteWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'disconnected' });
+
+    expect(staleStorage.readJson).not.toHaveBeenCalled();
+    expect(staleStorage.writeJson).not.toHaveBeenCalled();
+    expect(staleStorage.removeJson).not.toHaveBeenCalled();
+    // Canonical cache remains intact and never poisoned by ephemeral scope.viewKey
+    expect(getCachedWorksheets()).toHaveLength(1);
+    expect(getCachedWorksheets()[0].title).toBe('Canonical Sheet');
+
+    // 2. Revoked snapshot (snapshot.revoked === true) -> fails closed with zero storage I/O
+    shell.snapshot = makeSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      scope: activeScope,
+      hostedViewKey: 'web-1-1',
+      revoked: true,
+    });
+    shell.emit('nimi:state-change', { snapshot: shell.snapshot });
+
+    expect(isNimiSessionRevoked()).toBe(true);
+    expect(resolveScopeViewKey(activeScope)).toBeNull();
+    expect(getPassiveNimiScope()).toBeNull();
+    expect(getCachedWorksheets()).toEqual([]);
+
+    activeStorage.readJson.mockClear();
+    activeStorage.writeJson.mockClear();
+    activeStorage.removeJson.mockClear();
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: activeScope }));
+
+    expect(await listWorksheetsPassive()).toEqual({ connected: false, viewKey: null, items: [] });
+    expect(await connectAndListWorksheets()).toEqual({ status: 'connection-required', reason: 'revoked' });
+    expect(
+      await saveWorksheetToNimiPc({
+        title: 'Blocked While Revoked',
+        rows: ['y = x^2'],
+        mode: '2d',
+      }),
+    ).toEqual({ status: 'connection-required', reason: 'revoked' });
+    expect(await loadWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'revoked' });
+    expect(await deleteWorksheetFromNimiPc('ws-1')).toEqual({ status: 'connection-required', reason: 'revoked' });
+
+    expect(activeStorage.readJson).not.toHaveBeenCalled();
+    expect(activeStorage.writeJson).not.toHaveBeenCalled();
+    expect(activeStorage.removeJson).not.toHaveBeenCalled();
+    expect(getCachedWorksheets()).toEqual([]);
   });
 });

@@ -165,11 +165,19 @@ function getCurrentNimiShell(): NimiShellElement | null {
   return attachedShell ?? (typeof document !== 'undefined' ? getNimiShell() : null);
 }
 
+export function isNimiSessionRevoked(): boolean {
+  const shell = getCurrentNimiShell();
+  return revokedHandled || Boolean(shell?.snapshot?.revoked);
+}
+
 /** Returns the active passive scope if connected and non-aborted; never prompts or opens Nimi Center. */
 export function getPassiveNimiScope(): NimiAppScope | null {
+  if (isNimiSessionRevoked()) return null;
   const shell = getCurrentNimiShell();
-  if (shell?.snapshot?.revoked) return null;
-  if (activeScope && !activeScope.signal.aborted) return activeScope;
+  if (activeScope && !activeScope.signal.aborted) {
+    if (shell?.snapshot && shell.snapshot.view?.scope !== activeScope) return null;
+    return activeScope;
+  }
   const scope = shell?.snapshot?.view?.scope ?? null;
   if (scope && !scope.signal.aborted) return scope;
   return null;
@@ -187,22 +195,16 @@ export function resolveStableViewKey(
   explicitViewKey?: string | null,
 ): string | null {
   if (shell?.snapshot?.revoked) return null;
-  if (explicitViewKey !== undefined) return explicitViewKey;
-  const view = shell?.snapshot?.view;
-  if (view && (scope === view.scope || !scope)) return view.viewKey;
-  return scope?.viewKey ?? null;
+  const view = shell?.snapshot?.view ?? null;
+  if (scope && view?.scope !== scope) return null;
+  if (explicitViewKey !== undefined) return explicitViewKey || null;
+  return view?.viewKey || null;
 }
 
-/** Resolves the canonical viewKey for an active `NimiAppScope` using the attached shell when present. */
-export function resolveScopeViewKey(scope: NimiAppScope): string {
-  const fromShell = resolveStableViewKey(getCurrentNimiShell(), scope);
-  if (fromShell && (fromShell !== scope.viewKey || scope !== activeScope)) {
-    return fromShell;
-  }
-  if (scope === activeScope && activeViewKey) {
-    return activeViewKey;
-  }
-  return fromShell ?? scope.viewKey;
+/** Resolves the canonical viewKey for an active `NimiAppScope` using the attached shell snapshot. */
+export function resolveScopeViewKey(scope: NimiAppScope): string | null {
+  if (isNimiSessionRevoked() || scope.signal.aborted) return null;
+  return resolveStableViewKey(getCurrentNimiShell(), scope);
 }
 
 function emitState(next: NimiSessionState): void {
