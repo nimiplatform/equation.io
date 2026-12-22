@@ -88,7 +88,7 @@ interface FakeShellOptions {
   readonly slot?: NimiShellSlotState | null;
   readonly carrier?: 'desktop' | 'hosted-web';
   readonly identityViewKey?: string;
-  readonly webViewKey?: string | null;
+  readonly hostedViewKey?: string | null;
   readonly user?: { readonly displayName: string; readonly handle: string; readonly accountId?: string };
 }
 
@@ -98,8 +98,8 @@ function makeSignedInSnapshot(options: {
   readonly scope: NimiAppScope | null;
   readonly runtimeStatus?: 'connected' | 'disconnected' | 'recovering';
   readonly runtimeReason?: 'manual-disconnect' | 'signed-out';
-  readonly webViewKey?: string | null;
-  readonly pendingRevocation?: boolean;
+  readonly hostedViewKey?: string | null;
+  readonly revoked?: boolean;
 }): NimiAppSessionSnapshot {
   const user = options.user ?? { displayName: 'Ada Lovelace', handle: 'ada', accountId: 'acc-1' };
   const runtime: NimiAppSessionSnapshot['runtime'] =
@@ -122,14 +122,18 @@ function makeSignedInSnapshot(options: {
     runtime,
     busy: 'none',
     issue: null,
-    pendingRevocation: options.pendingRevocation ?? false,
-    webView: options.webViewKey ? { viewKey: options.webViewKey, scope: options.scope } : null,
+    revoked: options.revoked ?? false,
+    pendingRevocation: false,
+    webView: null,
+    view: options.hostedViewKey || options.scope
+      ? { viewKey: options.hostedViewKey ?? options.scope!.viewKey, scope: options.scope }
+      : null,
   };
 }
 
 function makeSignedOutSnapshot(options?: {
   readonly explicitReason?: boolean;
-  readonly pendingRevocation?: boolean;
+  readonly revoked?: boolean;
 }): NimiAppSessionSnapshot {
   return {
     identity: { status: 'signed-out' },
@@ -139,7 +143,9 @@ function makeSignedOutSnapshot(options?: {
     },
     busy: 'none',
     issue: null,
-    pendingRevocation: options?.pendingRevocation ?? false,
+    revoked: options?.revoked ?? false,
+    pendingRevocation: false,
+    view: null,
     webView: null,
   };
 }
@@ -170,9 +176,9 @@ function makeFakeShell(
           ready: true,
         };
 
-  const initialWebViewKey =
-    options.webViewKey !== undefined
-      ? options.webViewKey
+  const initialHostedViewKey =
+    options.hostedViewKey !== undefined
+      ? options.hostedViewKey
       : options.carrier === 'hosted-web' && initialScope
         ? 'web-1-1'
         : null;
@@ -182,7 +188,7 @@ function makeFakeShell(
         identityViewKey: options.identityViewKey ?? 'identity-1',
         user: options.user,
         scope: initialScope,
-        webViewKey: initialWebViewKey,
+        hostedViewKey: initialHostedViewKey,
       })
     : makeSignedOutSnapshot();
 
@@ -625,27 +631,62 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     const hostedShell = makeFakeShell(scope1, {
       carrier: 'hosted-web',
       identityViewKey: 'identity-1',
-      webViewKey: 'web-1-1',
+      hostedViewKey: 'web-1-1',
     });
     const desktopShell = makeFakeShell(scope1, {
       carrier: 'desktop',
       identityViewKey: 'identity-1',
     });
 
-    // Hosted Web: prefers explicit -> matching webView.viewKey -> scope.viewKey
+    // Hosted Web: prefers explicit -> matching view.viewKey -> scope.viewKey
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1)).toBe('web-1-1');
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope1, 'web-1-1')).toBe('web-1-1');
-    // Unrelated scope does not inherit a stale webView.viewKey from another scope
+    // Unrelated scope does not inherit a stale view.viewKey from another scope
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, scope2)).toBe('connection-2');
-    // Explicit null clear does not resurrect stale webView.viewKey
+    // Explicit null clear does not resurrect stale view.viewKey
     expect(resolveStableViewKey(hostedShell as unknown as NimiShellElement, null, null)).toBeNull();
 
-    // Desktop (`webView: null`): uses scope.viewKey, NEVER identity.viewKey
+    // Desktop: uses scope.viewKey, NEVER identity.viewKey
     expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, scope1)).toBe('connection-1');
-    expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, null)).toBeNull();
+    expect(resolveStableViewKey(desktopShell as unknown as NimiShellElement, null)).toBe('connection-1');
   });
 
-  it('keeps Desktop (webView: null) connected across connection-1 + same-tick identity-1 state-change with zero spurious clear', async () => {
+  it('reads the admitted view on ready when attached before the shell upgrades', () => {
+    const target = new EventTarget();
+    attachNimiShell(target as NimiShellElement);
+    expect(getPassiveNimiScope()).toBeNull();
+    const { scope } = makeFakeScope('connection-1');
+    const snapshot = makeSignedInSnapshot({ identityViewKey: 'identity-1', hostedViewKey: 'web-1', scope });
+    Object.assign(target, { snapshot, scope });
+    target.dispatchEvent(new CustomEvent('nimi:ready', { detail: { snapshot } }));
+    expect(getNimiSessionState()).toMatchObject({ connected: true, viewKey: 'web-1' });
+  });
+
+  it('clears a revoked session at attach and on snapshot updates without treating a missing view as revoked', () => {
+    const shell = makeFakeShell();
+    const cleared = vi.fn();
+    const unsubscribe = onNimiSessionCleared(cleared);
+    shell.snapshot = makeSignedInSnapshot({ identityViewKey: 'identity-1', scope: null, revoked: true });
+    attachNimiShell(shell as unknown as NimiShellElement);
+    expect(cleared).toHaveBeenCalledWith('Nimi session revoked');
+    expect(getNimiSessionState().tutorSlot).toBeNull();
+    cleared.mockClear();
+    const { scope } = makeFakeScope('connection-1');
+    shell.snapshot = makeSignedInSnapshot({ identityViewKey: 'identity-1', scope, hostedViewKey: 'web-1' });
+    shell.emit('nimi:state-change', { snapshot: shell.snapshot });
+    expect(getNimiSessionState()).toMatchObject({ connected: true, viewKey: 'web-1' });
+    shell.snapshot = makeSignedInSnapshot({ identityViewKey: 'identity-1', scope: null });
+    shell.emit('nimi:state-change', { snapshot: shell.snapshot });
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getPassiveNimiScope()).toBeNull();
+    expect(cleared).not.toHaveBeenCalled();
+    shell.snapshot = { ...shell.snapshot, revoked: true };
+    shell.emit('nimi:state-change', { snapshot: shell.snapshot });
+    expect(cleared).toHaveBeenCalledWith('Nimi session revoked');
+    unsubscribe();
+  });
+
+  it('keeps Desktop connected across connection-1 + same-tick identity-1 state-change with zero spurious clear', async () => {
     const storage = makeFakeJsonStorage();
     const { scope: scope1 } = makeFakeScope('connection-1', { storage });
     const shell = makeFakeShell(null, { carrier: 'desktop' });
@@ -658,7 +699,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     const connectedSnapshot = makeSignedInSnapshot({
       identityViewKey: 'identity-1',
       scope: scope1,
-      webViewKey: null,
+      hostedViewKey: null,
     });
     shell.scope = scope1;
     shell.snapshot = connectedSnapshot;
@@ -728,7 +769,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     const connectedSnap1 = makeSignedInSnapshot({
       identityViewKey: 'identity-1',
       scope: scope1,
-      webViewKey: 'web-1-1',
+      hostedViewKey: 'web-1-1',
     });
     shell.scope = scope1;
     shell.snapshot = connectedSnap1;
@@ -761,7 +802,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       identityViewKey: 'identity-1',
       scope: null,
       runtimeStatus: 'recovering',
-      webViewKey: 'web-1-1',
+      hostedViewKey: 'web-1-1',
     });
     const streamPromise = streamTutorTurn({
       mode: 'nl-to-eq',
@@ -802,7 +843,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
     const reconnectedSnap = makeSignedInSnapshot({
       identityViewKey: 'identity-1',
       scope: scope2,
-      webViewKey: 'web-1-1',
+      hostedViewKey: 'web-1-1',
     });
     shell.scope = scope2;
     shell.snapshot = reconnectedSnap;
@@ -848,7 +889,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       const shell = makeFakeShell(scopeA, {
         carrier: 'hosted-web',
         identityViewKey: 'identity-1',
-        webViewKey: 'web-1-1',
+        hostedViewKey: 'web-1-1',
       });
       attachNimiShell(shell as unknown as NimiShellElement);
       setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
@@ -872,7 +913,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
         identityViewKey: 'identity-2',
         user: { displayName: 'Grace Hopper', handle: 'grace', accountId: 'acc-2' },
         scope: scopeB,
-        webViewKey: 'web-2-1',
+        hostedViewKey: 'web-2-1',
       });
       shell.scope = scopeB;
       shell.snapshot = accountBSnap;
@@ -903,7 +944,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
         user: { displayName: 'Emmy Noether', handle: 'emmy', accountId: 'acc-3' },
         scope: null,
         runtimeStatus: 'disconnected',
-        webViewKey: null,
+        hostedViewKey: null,
       });
       shell.scope = null;
       shell.snapshot = accountCSnap;
@@ -942,7 +983,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       const shell = makeFakeShell(scopeA, {
         carrier: 'hosted-web',
         identityViewKey: 'identity-1',
-        webViewKey: 'web-1-1',
+        hostedViewKey: 'web-1-1',
       });
       attachNimiShell(shell as unknown as NimiShellElement);
       setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
@@ -960,7 +1001,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
         scope: null,
         runtimeStatus: 'disconnected',
         runtimeReason: 'manual-disconnect',
-        webViewKey: null,
+        hostedViewKey: null,
       });
       shell.scope = null;
       shell.snapshot = manualDisconnectSnap;
@@ -1001,7 +1042,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       const reconnectedSnap = makeSignedInSnapshot({
         identityViewKey: 'identity-2',
         scope: scopeB,
-        webViewKey: 'web-2-1',
+        hostedViewKey: 'web-2-1',
       });
       shell.scope = scopeB;
       shell.snapshot = reconnectedSnap;
@@ -1017,7 +1058,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
 
       clearedSpy.mockClear();
       shell.scope = null;
-      shell.snapshot = makeSignedOutSnapshot({ pendingRevocation: false });
+      shell.snapshot = makeSignedOutSnapshot({ revoked: true });
       shell.emit('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
       expect(clearedSpy).toHaveBeenCalledWith('Nimi session revoked');
       expect(getNimiSessionState().tutorSlot).toBeNull();
@@ -1025,7 +1066,7 @@ describe('Nimi PC Saved Worksheets, Storage Errors & Scope Lifecycle', () => {
       // Now explicit signed-out via nimi:state-change only after revocation
       wsTitleInput.value = 'Title After Revoke';
       clearedSpy.mockClear();
-      const postRevokeSignedOutSnap = makeSignedOutSnapshot({ explicitReason: true, pendingRevocation: false });
+      const postRevokeSignedOutSnap = makeSignedOutSnapshot({ explicitReason: true, revoked: false });
       shell.snapshot = postRevokeSignedOutSnap;
       shell.emit('nimi:state-change', { snapshot: postRevokeSignedOutSnap });
       expect(clearedSpy).toHaveBeenCalledTimes(1);

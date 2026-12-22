@@ -168,7 +168,7 @@ function getCurrentNimiShell(): NimiShellElement | null {
 export function getPassiveNimiScope(): NimiAppScope | null {
   if (activeScope && !activeScope.signal.aborted) return activeScope;
   const shell = getCurrentNimiShell();
-  const scope = shell?.scope ?? null;
+  const scope = shell?.snapshot?.view?.scope ?? null;
   if (scope && !scope.signal.aborted) return scope;
   return null;
 }
@@ -179,43 +179,16 @@ function readIdentityViewKey(snapshot: NimiAppSessionSnapshot | undefined): stri
   return typeof viewKey === 'string' && viewKey.length > 0 ? viewKey : null;
 }
 
-function resolveSnapshotViewKey(snapshot: NimiAppSessionSnapshot | undefined): string | null {
-  if (!snapshot) return null;
-  if (snapshot.webView && typeof snapshot.webView.viewKey === 'string' && snapshot.webView.viewKey.length > 0) {
-    return snapshot.webView.viewKey;
-  }
-  if (snapshot.runtime.status === 'connected' && !snapshot.runtime.scope.signal.aborted) {
-    return snapshot.runtime.scope.viewKey;
-  }
-  return null;
-}
-
-/**
- * Canonical viewKey resolver across `@nimiplatform/app-shell` namespaces:
- * prefers an explicit event viewKey, then a matching Hosted Web `webView.viewKey`,
- * then `scope.viewKey` (Desktop where `webView` is null). Never falls back to
- * `snapshot.identity.viewKey`, which lives in a separate identity namespace.
- */
 export function resolveStableViewKey(
   shell: Pick<NimiShellElement, 'snapshot'> | null | undefined,
   scope: NimiAppScope | null | undefined,
   explicitViewKey?: string | null,
 ): string | null {
-  if (typeof explicitViewKey === 'string' && explicitViewKey.length > 0) {
-    return explicitViewKey;
-  }
-  if (!scope && explicitViewKey === null) {
-    return null;
-  }
-  const webView = shell?.snapshot?.webView ?? null;
-  const matchingWebViewViewKey =
-    webView &&
-    typeof webView.viewKey === 'string' &&
-    webView.viewKey.length > 0 &&
-    (!scope || webView.scope === scope || webView.scope?.viewKey === scope.viewKey)
-      ? webView.viewKey
-      : null;
-  return matchingWebViewViewKey ?? scope?.viewKey ?? null;
+  if (shell?.snapshot?.revoked) return null;
+  if (explicitViewKey !== undefined) return explicitViewKey;
+  const view = shell?.snapshot?.view;
+  if (view && (scope === view.scope || !scope)) return view.viewKey;
+  return scope?.viewKey ?? null;
 }
 
 /** Resolves the canonical viewKey for an active `NimiAppScope` using the attached shell when present. */
@@ -301,18 +274,37 @@ function resolveAccountLabel(snapshot: NimiAppSessionSnapshot | undefined): stri
   return null;
 }
 
+function clearRevokedSession(): void {
+  activeScope = null;
+  activeViewKey = null;
+  activeIdentityViewKey = null;
+  notifyCleared('Nimi session revoked');
+  emitState({
+    nimiMode: isNimiRuntimeBuild(),
+    connected: false,
+    viewKey: null,
+    accountLabel: null,
+    tutorSlot: null,
+  });
+}
+
 function syncFromShell(shell: NimiShellElement): void {
-  const scope = shell.scope && !shell.scope.signal.aborted ? shell.scope : null;
+  if (shell.snapshot.revoked) {
+    clearRevokedSession();
+    return;
+  }
+  const current = shell.snapshot.view?.scope;
+  const scope = current && !current.signal.aborted ? current : null;
   const nextViewKey = resolveStableViewKey(shell, scope);
   const nextIdentityViewKey = readIdentityViewKey(shell.snapshot);
   const prevViewKey = activeViewKey;
   const prevIdentityViewKey = activeIdentityViewKey;
 
   if (
-    (prevViewKey !== null && prevViewKey !== nextViewKey) ||
+    (prevViewKey !== null && nextViewKey !== null && prevViewKey !== nextViewKey) ||
     (prevIdentityViewKey !== null && nextIdentityViewKey !== null && prevIdentityViewKey !== nextIdentityViewKey)
   ) {
-    notifyCleared(nextViewKey || nextIdentityViewKey ? 'Nimi account switched' : 'Nimi session cleared');
+    notifyCleared('Nimi account switched');
   }
 
   activeScope = scope;
@@ -337,7 +329,8 @@ function syncFromShell(shell: NimiShellElement): void {
 export function attachNimiShell(shell: NimiShellElement): void {
   if (attachedShell === shell) return;
   attachedShell = shell;
-  syncFromShell(shell);
+  if (shell.snapshot) syncFromShell(shell);
+  shell.addEventListener('nimi:ready', () => syncFromShell(shell));
 
   shell.addEventListener('nimi:slot-change', event => {
     const slotState =
@@ -434,34 +427,12 @@ export function attachNimiShell(shell: NimiShellElement): void {
     });
   });
 
-  shell.addEventListener('nimi:revoked', () => {
-    activeScope = null;
-    activeViewKey = null;
-    activeIdentityViewKey = null;
-    notifyCleared('Nimi session revoked');
-    emitState({
-      nimiMode: isNimiRuntimeBuild(),
-      connected: false,
-      viewKey: null,
-      accountLabel: null,
-      tutorSlot: null,
-    });
-  });
+  shell.addEventListener('nimi:revoked', clearRevokedSession);
 
   shell.addEventListener('nimi:state-change', event => {
     const snapshot = event.detail.snapshot;
-    if (snapshot.pendingRevocation) {
-      activeScope = null;
-      activeViewKey = null;
-      activeIdentityViewKey = null;
-      notifyCleared('Nimi session revoked');
-      emitState({
-        nimiMode: isNimiRuntimeBuild(),
-        connected: false,
-        viewKey: null,
-        accountLabel: null,
-        tutorSlot: null,
-      });
+    if (snapshot.revoked) {
+      clearRevokedSession();
       return;
     }
     const isExplicitSignedOut =
@@ -491,20 +462,25 @@ export function attachNimiShell(shell: NimiShellElement): void {
     }
     if (snapshot.identity.status === 'signed-in') {
       signedOutHandled = false;
-      const snapshotViewKey = resolveSnapshotViewKey(snapshot);
+      const snapshotViewKey = snapshot.view?.viewKey ?? null;
       const nextIdentityViewKey = readIdentityViewKey(snapshot);
       const viewKeySwitched = activeViewKey !== null && snapshotViewKey !== null && snapshotViewKey !== activeViewKey;
       const identitySwitched =
         activeIdentityViewKey !== null &&
         nextIdentityViewKey !== null &&
         nextIdentityViewKey !== activeIdentityViewKey;
-      if (viewKeySwitched || identitySwitched) {
-        const nextScope =
-          snapshot.runtime.status === 'connected' ? snapshot.runtime.scope : (snapshot.webView?.scope ?? null);
-        activeScope = nextScope && !nextScope.signal.aborted ? nextScope : null;
-        activeViewKey = snapshotViewKey;
+      const current = snapshot.view?.scope;
+      const nextScope = current && !current.signal.aborted ? current : null;
+      const switchedAccount = viewKeySwitched || identitySwitched;
+      if (switchedAccount || nextScope !== activeScope) {
+        if (switchedAccount) {
+          notifyCleared('Nimi account switched');
+        } else if (activeScope) {
+          abortAllActiveNimiOperations('Nimi session transiently disconnected');
+        }
+        activeScope = nextScope;
+        activeViewKey = switchedAccount ? snapshotViewKey : (snapshotViewKey ?? activeViewKey);
         activeIdentityViewKey = nextIdentityViewKey;
-        notifyCleared('Nimi account switched');
         emitState({
           nimiMode: isNimiRuntimeBuild(),
           connected: Boolean(activeScope),

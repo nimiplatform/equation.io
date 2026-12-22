@@ -60,14 +60,14 @@
     "vite": "^8.4.0",
     "vitest": "^5.1.2",
     "wrangler": "^4.170.0",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@nimiplatform/sdk": "^0.27.0",
-    "@nimiplatform/app-shell": "^0.27.0"
+    "@nimiplatform/sdk": "^0.27.1",
+    "@nimiplatform/app-shell": "^0.28.0"
   }
 }
