@@ -32,5 +32,5 @@ All AI routing and credentials are managed by Nimi Center on your Nimi PC. This 
 ## Help and source
 
 - Nimi adaptation repository: https://github.com/nimiplatform/equation.io
-- Issue tracker and support: https://github.com/nimiplatform/equation.io/issues
+- Issue tracker and support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream project (MIT): https://github.com/aantthony/equation.io

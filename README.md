@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [aantthony/equation.io](https://github.com/aantthony/equation.io)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Equation.io
 
 **[equation.io](https://equation.io)** — a graphing calculator with a built-in
